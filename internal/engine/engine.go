@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/arjunprakash027/carryon/internal/detect"
-	"github.com/arjunprakash027/carryon/internal/expr"
 	"github.com/arjunprakash027/carryon/internal/manifest"
 	"github.com/arjunprakash027/carryon/internal/prompt"
 	"github.com/arjunprakash027/carryon/internal/state"
@@ -159,14 +158,14 @@ func Check(ctx context.Context, m *manifest.Manifest, manifestDir string, opts O
 			Type: stepType(&step),
 		}
 
-		if step.When != "" {
-			if missingVars := unansweredInExpr(step.When, unanswered); len(missingVars) > 0 {
+		if step.When != nil {
+			if missingVars := step.When.UnansweredPrompts(unanswered); len(missingVars) > 0 {
 				sr.Status = steps.StatusUnknown
 				sr.Reason = fmt.Sprintf("depends on unanswered prompt(s): %s", strings.Join(missingVars, ", "))
 				report.Steps = append(report.Steps, sr)
 				continue
 			}
-			ok, err := expr.EvalBool(step.When, env)
+			ok, err := step.When.Eval(env)
 			if err != nil {
 				return nil, fmt.Errorf("step %q when: %w", step.Name, err)
 			}
@@ -269,8 +268,8 @@ func Apply(ctx context.Context, m *manifest.Manifest, manifestDir string, opts O
 			Type: stepType(&step),
 		}
 
-		if step.When != "" {
-			ok, err := expr.EvalBool(step.When, env)
+		if step.When != nil {
+			ok, err := step.When.Eval(env)
 			if err != nil {
 				return report, fmt.Errorf("step %q when: %w", step.Name, err)
 			}
@@ -412,16 +411,16 @@ func resolveLinkTargets(link *manifest.LinkStep, env map[string]any, unanswered 
 	missingSet := make(map[string]struct{})
 
 	for _, t := range link.Targets {
-		if t.When != "" {
+		if t.When != nil {
 			if len(unanswered) > 0 {
-				if mv := unansweredInExpr(t.When, unanswered); len(mv) > 0 {
+				if mv := t.When.UnansweredPrompts(unanswered); len(mv) > 0 {
 					for _, v := range mv {
 						missingSet[v] = struct{}{}
 					}
 					continue
 				}
 			}
-			ok, err := expr.EvalBool(t.When, env)
+			ok, err := t.When.Eval(env)
 			if err != nil {
 				return nil, nil, fmt.Errorf("link target %q when: %w", t.Path, err)
 			}
@@ -441,23 +440,6 @@ func resolveLinkTargets(link *manifest.LinkStep, env map[string]any, unanswered 
 		return nil, missing, nil
 	}
 	return paths, nil, nil
-}
-
-func unansweredInExpr(source string, unanswered map[string]struct{}) []string {
-	if len(unanswered) == 0 {
-		return nil
-	}
-	vars, err := expr.ReferencedVars(source)
-	if err != nil {
-		return nil
-	}
-	var missing []string
-	for _, v := range vars {
-		if _, ok := unanswered[v]; ok {
-			missing = append(missing, v)
-		}
-	}
-	return missing
 }
 
 func stepType(s *manifest.Step) string {

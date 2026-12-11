@@ -79,7 +79,9 @@ steps:
     link:
       source: ./skills
       targets:
-        - when: "'claude-code' in agents"
+        - when:
+            selected:
+              agents: claude-code
           path: ~/.claude/skills
 `
 	if err := os.WriteFile(filepath.Join(repo, "carryon.yml"), []byte(manifestYAML), 0o644); err != nil {

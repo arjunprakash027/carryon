@@ -41,7 +41,7 @@ func TestCheckReportsUnknownForUnansweredPrompts(t *testing.T) {
 			},
 			{
 				Name: "Prompt-gated run",
-				When: "'codex' in agents",
+				When: &manifest.When{Selected: map[string]manifest.MatchValue{"agents": manifest.MatchString("codex")}},
 				Run:  &manifest.RunStep{Cmd: "echo hi", Check: "true"},
 			},
 			{
@@ -49,7 +49,7 @@ func TestCheckReportsUnknownForUnansweredPrompts(t *testing.T) {
 				Link: &manifest.LinkStep{
 					Source: "./skills",
 					Targets: []manifest.LinkTarget{
-						{When: "'claude-code' in agents", Path: "~/.claude/skills"},
+						{When: &manifest.When{Selected: map[string]manifest.MatchValue{"agents": manifest.MatchString("claude-code")}}, Path: "~/.claude/skills"},
 					},
 				},
 			},
@@ -118,8 +118,8 @@ func TestApplyE2EIdempotencyDriftConflictAndReconfigure(t *testing.T) {
 					Source: "./skills",
 					Mode:   "symlink",
 					Targets: []manifest.LinkTarget{
-						{When: "'claude-code' in agents", Path: "~/.claude/skills"},
-						{When: "'codex' in agents", Path: "~/.agents/skills"},
+						{When: &manifest.When{Selected: map[string]manifest.MatchValue{"agents": manifest.MatchString("claude-code")}}, Path: "~/.claude/skills"},
+						{When: &manifest.When{Selected: map[string]manifest.MatchValue{"agents": manifest.MatchString("codex")}}, Path: "~/.agents/skills"},
 					},
 				},
 			},

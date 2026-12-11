@@ -25,12 +25,14 @@ prompts:
     type: multiselect
     message: "Which coding agents do you use?"
     options: [claude-code, antigravity, codex]
-    default: "has_claude ? ['claude-code'] : []"
+    default: [claude-code]
   - id: confirm_links
     type: confirm
     message: "Link skills?"
-    when: "'claude-code' in agents"
-    default: "true"
+    when:
+      selected:
+        agents: claude-code
+    default: true
 
 steps:
   - name: Create workspace folders
@@ -38,20 +40,27 @@ steps:
       paths: [./output, ./job_applications]
 
   - name: Install Ego Lite
-    when: "os == 'darwin' && !has_egolite"
+    when:
+      os: darwin
+      not: [has_egolite]
     pkg:
       macos:
         dmg: "https://cdn.ego.app/ego.dmg"
         app_name: "ego lite.app"
 
   - name: Install Claude Code
-    when: "'claude-code' in agents && !has_claude"
+    when:
+      selected:
+        agents: claude-code
+      not: [has_claude]
     pkg:
       macos: { brew: claude-code }
       linux: { npm: "@anthropic-ai/claude-code" }
 
   - name: Log in to Codex
-    when: "'codex' in agents"
+    when:
+      selected:
+        agents: codex
     run:
       message: "Complete Codex login, then return here."
       interactive: true
@@ -59,14 +68,19 @@ steps:
       cmd: "pi auth login openai"
 
   - name: Link repo skills
-    when: "confirm_links"
+    when:
+      all: [confirm_links]
     link:
       source: ./skills
       mode: symlink
       targets:
-        - when: "'claude-code' in agents || has_claude"
+        - when:
+            selected:
+              agents: claude-code
           path: ~/.claude/skills
-        - when: "'antigravity' in agents || 'codex' in agents || has_pi"
+        - when:
+            selected:
+              agents: [antigravity, codex]
           path: ~/.agents/skills
 `
 
@@ -174,12 +188,24 @@ func TestParse_InvalidManifests(t *testing.T) {
 			yaml: "version: 1\nname: bad\nsteps:\n  - name: p\n    pkg:\n      macos:\n        dmg: https://example.com/a.dmg\n",
 		},
 		{
-			name: "undefined_var_in_when",
-			yaml: "version: 1\nname: bad\nsteps:\n  - name: d\n    when: \"not_declared == true\"\n    dir: { paths: [./x] }\n",
+			name: "string_when_rejected",
+			yaml: "version: 1\nname: bad\ndetect:\n  has_a: { cmd: sh }\nsteps:\n  - name: d\n    when: \"has_a\"\n    dir: { paths: [./x] }\n",
 		},
 		{
-			name: "bad_when_syntax",
-			yaml: "version: 1\nname: bad\nsteps:\n  - name: d\n    when: \"os ==\"\n    dir: { paths: [./x] }\n",
+			name: "empty_when_rejected",
+			yaml: "version: 1\nname: bad\nsteps:\n  - name: d\n    when: {}\n    dir: { paths: [./x] }\n",
+		},
+		{
+			name: "unknown_fact_in_when",
+			yaml: "version: 1\nname: bad\nsteps:\n  - name: d\n    when:\n      all: [not_declared]\n    dir: { paths: [./x] }\n",
+		},
+		{
+			name: "invalid_os_in_when",
+			yaml: "version: 1\nname: bad\nsteps:\n  - name: d\n    when:\n      os: macos\n    dir: { paths: [./x] }\n",
+		},
+		{
+			name: "string_expr_default_rejected_for_multiselect",
+			yaml: "version: 1\nname: bad\nprompts:\n  - id: agents\n    type: multiselect\n    message: Agents?\n    options: [claude-code]\n    default: \"['claude-code']\"\nsteps:\n  - name: d\n    dir: { paths: [./x] }\n",
 		},
 		{
 			name: "prompt_collides_with_builtin",

@@ -8,10 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/arjunprakash027/carryon/internal/expr"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,6 +19,9 @@ const (
 	FilenameYML  = "carryon.yml"
 	FilenameYAML = "carryon.yaml"
 )
+
+// BuiltinVars lists built-in fact names reserved by carryon.
+var BuiltinVars = []string{"os", "arch"}
 
 var identPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
@@ -45,14 +48,14 @@ type Prompt struct {
 	Type    string   `yaml:"type" json:"type" jsonschema:"required,enum=select,enum=multiselect,enum=confirm,enum=input"`
 	Message string   `yaml:"message" json:"message" jsonschema:"required,minLength=1"`
 	Options []string `yaml:"options,omitempty" json:"options,omitempty"`
-	Default string   `yaml:"default,omitempty" json:"default,omitempty"`
-	When    string   `yaml:"when,omitempty" json:"when,omitempty"`
+	Default any      `yaml:"default,omitempty" json:"default,omitempty"`
+	When    *When    `yaml:"when,omitempty" json:"when,omitempty"`
 }
 
 // Step defines one idempotent setup action.
 type Step struct {
 	Name string    `yaml:"name" json:"name" jsonschema:"required,minLength=1"`
-	When string    `yaml:"when,omitempty" json:"when,omitempty"`
+	When *When     `yaml:"when,omitempty" json:"when,omitempty"`
 	Dir  *DirStep  `yaml:"dir,omitempty" json:"dir,omitempty"`
 	Link *LinkStep `yaml:"link,omitempty" json:"link,omitempty"`
 	Pkg  *PkgStep  `yaml:"pkg,omitempty" json:"pkg,omitempty"`
@@ -82,7 +85,7 @@ type LinkStep struct {
 
 // LinkTarget specifies a destination directory and an optional condition.
 type LinkTarget struct {
-	When string `yaml:"when,omitempty" json:"when,omitempty"`
+	When *When  `yaml:"when,omitempty" json:"when,omitempty"`
 	Path string `yaml:"path" json:"path" jsonschema:"required,minLength=1"`
 }
 
@@ -218,7 +221,7 @@ func Parse(data []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// Validate checks structural invariants, OS/adapter constraints, and static expression validity.
+// Validate checks structural invariants, OS/adapter constraints, and static condition validity.
 func Validate(m *Manifest) error {
 	var errs []error
 
@@ -229,10 +232,7 @@ func Validate(m *Manifest) error {
 		errs = append(errs, errors.New("name is required"))
 	}
 
-	env := map[string]any{
-		"os":   "darwin",
-		"arch": "arm64",
-	}
+	boolFacts := make(map[string]struct{}, len(m.Detect))
 
 	detectKeys := make([]string, 0, len(m.Detect))
 	for k := range m.Detect {
@@ -247,7 +247,7 @@ func Validate(m *Manifest) error {
 		} else if isBuiltin(k) {
 			errs = append(errs, fmt.Errorf("detect.%s: collides with built-in variable", k))
 		} else {
-			env[k] = false
+			boolFacts[k] = struct{}{}
 		}
 
 		setCount := countNonEmpty(rule.Cmd, rule.App, rule.Path, rule.Env)
@@ -256,34 +256,28 @@ func Validate(m *Manifest) error {
 		}
 	}
 
-	seenPrompts := make(map[string]struct{}, len(m.Prompts))
+	definedPrompts := make(map[string]Prompt, len(m.Prompts))
 	for i, p := range m.Prompts {
 		prefix := fmt.Sprintf("prompts[%d]", i)
+		idValid := false
 		if !isValidIdent(p.ID) {
 			errs = append(errs, fmt.Errorf("%s.id: invalid identifier %q", prefix, p.ID))
 		} else if isBuiltin(p.ID) {
 			errs = append(errs, fmt.Errorf("%s.id: %q collides with built-in variable", prefix, p.ID))
 		} else if _, inDetect := m.Detect[p.ID]; inDetect {
 			errs = append(errs, fmt.Errorf("%s.id: %q collides with detect key", prefix, p.ID))
-		} else if _, dup := seenPrompts[p.ID]; dup {
+		} else if _, dup := definedPrompts[p.ID]; dup {
 			errs = append(errs, fmt.Errorf("%s.id: duplicate prompt id %q", prefix, p.ID))
 		} else {
-			seenPrompts[p.ID] = struct{}{}
+			idValid = true
 		}
 
 		if strings.TrimSpace(p.Message) == "" {
 			errs = append(errs, fmt.Errorf("%s.message: required", prefix))
 		}
 
-		if p.When != "" {
-			if err := expr.ValidateBool(p.When, env); err != nil {
-				errs = append(errs, fmt.Errorf("%s.when: %w", prefix, err))
-			}
-		}
-		if p.Default != "" {
-			if err := expr.ValidateExpr(p.Default, env); err != nil {
-				errs = append(errs, fmt.Errorf("%s.default: %w", prefix, err))
-			}
+		if p.When != nil {
+			errs = append(errs, validateWhen(prefix+".when", p.When, boolFacts, definedPrompts)...)
 		}
 
 		switch p.Type {
@@ -301,29 +295,23 @@ func Validate(m *Manifest) error {
 				}
 				optSeen[opt] = struct{}{}
 			}
-			if p.ID != "" {
-				if p.Type == "select" {
-					env[p.ID] = ""
-				} else {
-					env[p.ID] = []string{}
-				}
-			}
-		case "confirm":
+		case "confirm", "input":
 			if len(p.Options) > 0 {
 				errs = append(errs, fmt.Errorf("%s.options: not allowed for type %q", prefix, p.Type))
-			}
-			if p.ID != "" {
-				env[p.ID] = false
-			}
-		case "input":
-			if len(p.Options) > 0 {
-				errs = append(errs, fmt.Errorf("%s.options: not allowed for type %q", prefix, p.Type))
-			}
-			if p.ID != "" {
-				env[p.ID] = ""
 			}
 		default:
 			errs = append(errs, fmt.Errorf("%s.type: unsupported prompt type %q", prefix, p.Type))
+		}
+
+		if p.Default != nil {
+			errs = append(errs, validatePromptDefault(prefix+".default", p)...)
+		}
+
+		if idValid {
+			definedPrompts[p.ID] = p
+			if p.Type == "confirm" {
+				boolFacts[p.ID] = struct{}{}
+			}
 		}
 	}
 
@@ -336,10 +324,8 @@ func Validate(m *Manifest) error {
 		if strings.TrimSpace(s.Name) == "" {
 			errs = append(errs, fmt.Errorf("%s.name: required", prefix))
 		}
-		if s.When != "" {
-			if err := expr.ValidateBool(s.When, env); err != nil {
-				errs = append(errs, fmt.Errorf("%s.when: %w", prefix, err))
-			}
+		if s.When != nil {
+			errs = append(errs, validateWhen(prefix+".when", s.When, boolFacts, definedPrompts)...)
 		}
 
 		actionCount := 0
@@ -367,7 +353,7 @@ func Validate(m *Manifest) error {
 			errs = append(errs, validateDir(prefix+".dir", s.Dir)...)
 		}
 		if s.Link != nil {
-			errs = append(errs, validateLink(prefix+".link", s.Link, env)...)
+			errs = append(errs, validateLink(prefix+".link", s.Link, boolFacts, definedPrompts)...)
 		}
 		if s.Pkg != nil {
 			errs = append(errs, validatePkg(prefix+".pkg", s.Pkg)...)
@@ -383,6 +369,52 @@ func Validate(m *Manifest) error {
 	return errors.Join(errs...)
 }
 
+func validatePromptDefault(prefix string, p Prompt) []error {
+	switch p.Type {
+	case "select":
+		s, ok := p.Default.(string)
+		if !ok {
+			return []error{fmt.Errorf("%s: select default must be a string, got %T", prefix, p.Default)}
+		}
+		if len(p.Options) > 0 && !slices.Contains(p.Options, s) {
+			return []error{fmt.Errorf("%s: invalid default option %q (allowed: %v)", prefix, s, p.Options)}
+		}
+	case "multiselect":
+		var items []string
+		switch v := p.Default.(type) {
+		case []string:
+			items = v
+		case []any:
+			items = make([]string, 0, len(v))
+			for idx, raw := range v {
+				s, ok := raw.(string)
+				if !ok {
+					return []error{fmt.Errorf("%s[%d]: multiselect default element must be a string, got %T", prefix, idx, raw)}
+				}
+				items = append(items, s)
+			}
+		default:
+			return []error{fmt.Errorf("%s: multiselect default must be a list of strings, got %T", prefix, p.Default)}
+		}
+		var errs []error
+		for idx, s := range items {
+			if len(p.Options) > 0 && !slices.Contains(p.Options, s) {
+				errs = append(errs, fmt.Errorf("%s[%d]: invalid default option %q (allowed: %v)", prefix, idx, s, p.Options))
+			}
+		}
+		return errs
+	case "confirm":
+		if _, ok := p.Default.(bool); !ok {
+			return []error{fmt.Errorf("%s: confirm default must be a boolean, got %T", prefix, p.Default)}
+		}
+	case "input":
+		if _, ok := p.Default.(string); !ok {
+			return []error{fmt.Errorf("%s: input default must be a string, got %T", prefix, p.Default)}
+		}
+	}
+	return nil
+}
+
 func validateDir(prefix string, d *DirStep) []error {
 	var errs []error
 	if len(d.Paths) == 0 {
@@ -396,7 +428,7 @@ func validateDir(prefix string, d *DirStep) []error {
 	return errs
 }
 
-func validateLink(prefix string, l *LinkStep, env map[string]any) []error {
+func validateLink(prefix string, l *LinkStep, boolFacts map[string]struct{}, prompts map[string]Prompt) []error {
 	var errs []error
 	if strings.TrimSpace(l.Source) == "" {
 		errs = append(errs, fmt.Errorf("%s.source: required", prefix))
@@ -412,10 +444,8 @@ func validateLink(prefix string, l *LinkStep, env map[string]any) []error {
 		if strings.TrimSpace(t.Path) == "" {
 			errs = append(errs, fmt.Errorf("%s.path: required", tPrefix))
 		}
-		if t.When != "" {
-			if err := expr.ValidateBool(t.When, env); err != nil {
-				errs = append(errs, fmt.Errorf("%s.when: %w", tPrefix, err))
-			}
+		if t.When != nil {
+			errs = append(errs, validateWhen(tPrefix+".when", t.When, boolFacts, prompts)...)
 		}
 	}
 	return errs
@@ -499,12 +529,7 @@ func isValidIdent(s string) bool {
 }
 
 func isBuiltin(s string) bool {
-	for _, b := range expr.BuiltinVars {
-		if s == b {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(BuiltinVars, s)
 }
 
 func fileExists(path string) bool {

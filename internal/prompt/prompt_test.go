@@ -16,7 +16,7 @@ func TestResolveNonInteractiveAnswers(t *testing.T) {
 			Type:    "multiselect",
 			Message: "Agents?",
 			Options: []string{"claude-code", "antigravity", "codex"},
-			Default: "has_claude ? ['claude-code'] : []",
+			Default: []string{"claude-code"},
 		},
 		{
 			ID:      "editor",
@@ -28,13 +28,13 @@ func TestResolveNonInteractiveAnswers(t *testing.T) {
 			ID:      "install_extras",
 			Type:    "confirm",
 			Message: "Extras?",
-			Default: "true",
+			Default: true,
 		},
 		{
 			ID:      "extra_note",
 			Type:    "input",
 			Message: "Note?",
-			When:    "install_extras",
+			When:    &manifest.When{All: []string{"install_extras"}},
 		},
 	}
 

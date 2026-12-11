@@ -6,7 +6,6 @@ import (
 	"os"
 	"slices"
 
-	"github.com/arjunprakash027/carryon/internal/expr"
 	"github.com/arjunprakash027/carryon/internal/manifest"
 	"github.com/charmbracelet/huh"
 )
@@ -52,8 +51,8 @@ func Resolve(prompts []manifest.Prompt, facts map[string]any, saved map[string]a
 
 	resolved := make(map[string]any, len(prompts))
 	for _, p := range prompts {
-		if p.When != "" {
-			ok, err := expr.EvalBool(p.When, env)
+		if p.When != nil {
+			ok, err := p.When.Eval(env)
 			if err != nil {
 				return nil, fmt.Errorf("prompt %q when: %w", p.ID, err)
 			}
@@ -65,12 +64,8 @@ func Resolve(prompts []manifest.Prompt, facts map[string]any, saved map[string]a
 
 		var defVal any
 		hasDef := false
-		if p.Default != "" {
-			rawDef, err := expr.Eval(p.Default, env)
-			if err != nil {
-				return nil, fmt.Errorf("prompt %q default: %w", p.ID, err)
-			}
-			coerced, err := coerceAnswer(p, rawDef)
+		if p.Default != nil {
+			coerced, err := coerceAnswer(p, p.Default)
 			if err != nil {
 				return nil, fmt.Errorf("prompt %q default: %w", p.ID, err)
 			}

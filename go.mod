@@ -4,7 +4,6 @@ go 1.27.3
 
 require (
 	github.com/charmbracelet/huh v1.0.1
-	github.com/expr-lang/expr v1.18.2
 	github.com/invopop/jsonschema v0.14.0
 	gopkg.in/yaml.v3 v3.0.1
 )
