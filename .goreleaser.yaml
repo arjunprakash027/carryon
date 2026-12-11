@@ -1,0 +1,36 @@
+version: 2
+
+project_name: carryon
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: carryon
+    main: ./cmd/carryon
+    binary: carryon
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - GRAMMAR.md
+
+checksum:
+  name_template: "checksums.txt"
+
+release:
+  draft: false
