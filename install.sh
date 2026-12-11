@@ -51,7 +51,10 @@ main() {
   arch="$(detect_arch)"
 
   if [ "$VERSION" = "latest" ]; then
-    tag="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
+    tag="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+    if [ -z "$tag" ]; then
+      tag="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases?per_page=1" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)"
+    fi
     if [ -z "$tag" ]; then
       echo "carryon install: failed to resolve latest release tag for ${REPO}" >&2
       exit 1

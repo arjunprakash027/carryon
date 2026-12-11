@@ -46,21 +46,21 @@ Coding agents (Claude Code, Pi, Codex, Cursor, etc.) can read the full authoring
 
 ## Install
 
-### From source (Go 1.24+)
-```sh
-go install github.com/arjunprakash027/carryon/cmd/carryon@latest
-```
-
-### Curl installer (once a GitHub release is published)
+### macOS & Linux / WSL (bash / curl)
 ```sh
 curl -fsSL https://raw.githubusercontent.com/arjunprakash027/carryon/main/install.sh | sh
 ```
+Installs `carryon` to `~/.local/bin/carryon` and verifies its SHA-256 checksum.
 
-### Build locally
+### Windows (PowerShell)
+```powershell
+irm https://raw.githubusercontent.com/arjunprakash027/carryon/main/install.ps1 | iex
+```
+Installs `carryon.exe` to `%USERPROFILE%\.local\bin\carryon.exe`, verifies its SHA-256 checksum, and adds it to your user `PATH`.
+
+### From source (Go 1.24+)
 ```sh
-git clone https://github.com/arjunprakash027/carryon.git
-cd carryon
-go build -o carryon ./cmd/carryon
+go install github.com/arjunprakash027/carryon/cmd/carryon@latest
 ```
 
 ---
