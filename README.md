@@ -1,82 +1,87 @@
-<p align="center">
-  <img src="assets/logo.svg" alt="carryon logo" width="112" height="112" />
-</p>
+# carryon
 
-<h1 align="center">carryon</h1>
+A single-binary, declarative, idempotent setup runner that ships inside any repository via `carryon.yml` (or `carryon.yaml`).
 
-<p align="center">
-  <strong>A single-binary, agent-first setup runner for any repository.</strong><br/>
-  Drop a <code>carryon.yml</code> in your repo — detect what is installed, ask what the user needs, install only what is missing, and keep machines in sync across macOS, Linux/WSL, and Windows.
-</p>
+Run `carryon` in a repo to:
+1. **Detect** what is already on the machine (CLIs on `PATH`, macOS/Linux GUI apps, paths, env vars).
+2. **Prompt** the user interactively when setup branches on personal choices (and persist those answers in `.carryon.state`).
+3. **Install and link only what is missing** using four primitives: `dir`, `link`, `pkg`, and `run`.
+4. **Handle interactive handoffs** (such as CLI login flows) with pre/post verification, while failing fast in non-interactive runs (`--answers`).
+5. **Audit safely** without mutating the machine (`carryon check --json`) and validate manifests statically (`carryon validate`, `carryon schema`).
 
----
+## Motivation
 
-> **Pre-release notice (`v0.1.0-alpha`):** `carryon` is in active pre-release development. Test your manifests with `carryon validate` and `carryon check` (ideally in a container or sandbox first) before relying on it on a primary machine. Community feedback, bug reports, platform testing (especially Windows & Linux distros), and PRs are very welcome.
+Repositories that combine developer tools, GUI apps, coding-agent skills, and authenticated CLIs almost always end up with a brittle `README.md` checklist or an imperative `setup.sh` / `Makefile`.
 
----
+Those scripts break down quickly:
+- They assume a single OS or package manager, or bury platform logic in ad-hoc shell conditionals.
+- They re-run blindly or silently overwrite existing user files and symlinks.
+- They cannot branch cleanly on user choices (e.g., "which coding agents do you use?") and remember those answers on re-runs.
+- They cannot be inspected or dry-run cleanly by humans or AI agents before executing.
 
-## Why carryon?
+Existing tools solve pieces of this problem well, but none combine a **drop-in per-repo manifest**, **machine/GUI-app detection**, **interactive branching prompts**, **cross-platform package + `.dmg`/cask installs**, **conflict-safe symlink fan-out**, and **interactive login handoffs** in a single zero-dependency binary.
 
-READMEs rot and 20-step setup instructions break on different machines. `carryon` gives any repo — an AI agent/skills workflow, a software project, a team handoff, or a personal workstation setup — a declarative `carryon.yml` that runs the same predictable pipeline everywhere:
+## When to use carryon (and when not to)
 
-```
-detect machine  -->  ask branching prompts  -->  check  -->  apply missing  -->  verify
-```
+**Use `carryon` when:**
+- A repository needs a single-command onboarding flow that mixes CLIs, macOS GUI apps (Homebrew casks or `.dmg`), workspace folders, conditional symlinks (such as agent skills), and interactive auth handoffs.
+- Different users of the same repo need different branches based on what they already have installed or choose at prompt time.
+- You want a machine-readable schema (`carryon schema`), static linting (`carryon validate`), and read-only drift checks (`carryon check --json`) for both humans and coding agents.
 
-- **Single static Go binary** — zero runtime dependencies (no Python, Node, `jq`, or `gum` required on the target machine).
-- **Idempotent by construction** — every step follows `check -> apply (only if missing) -> verify`. Re-running `carryon` skips what is already done and repairs drift.
-- **Interactive when needed, scriptable for CI & agents** — built-in TUI prompts (`charmbracelet/huh`) for humans, plus `--answers <file.json>` and `carryon check --json` for automation.
-- **Fail-loud safety** — never silently overwrites existing files or conflicting symlinks; stops on the first failed step with clear stderr.
-- **Agent-first** — designed so coding agents can read one internet-accessible guide and write valid manifests for any repo.
+**Do not use `carryon` when:**
+- You only need to pin language runtimes or isolated project toolchains — use `mise`, `devbox`, `flox`, or `devenv`.
+- You only need macOS/Linux package installation with no prompts or symlinks — use a `Brewfile` (`brew bundle`).
+- You are managing a personal home directory of dotfiles across machines — use `chezmoi` or `dotbot`.
+- You already run enterprise infrastructure-as-code and do not mind a Python runtime — use `Ansible`.
 
----
+## How carryon compares to existing tools
 
-## For AI Agents (No Download Required to Author)
-
-Coding agents (Claude Code, Pi, Codex, Cursor, etc.) can read the full authoring guide directly from the internet without installing `carryon` first:
-
-- **Agent Authoring Guide (raw Markdown):**
-  `https://raw.githubusercontent.com/arjunprakash027/carryon/main/AGENT_GUIDE.md`
-- **Formal Manifest Grammar:**
-  `https://raw.githubusercontent.com/arjunprakash027/carryon/main/GRAMMAR.md`
-
-> Agents can write `carryon.yml` from `AGENT_GUIDE.md` alone, **but testing and validation must be done with `carryon`** (`carryon validate`, `carryon check --json`, and a sandboxed run).
-
----
+| Tool | Primary focus | What `carryon` does differently |
+|---|---|---|
+| **Make (`Makefile`)** | File-timestamp build automation and raw shell recipes | `carryon` natively detects CLIs/GUI apps/paths/env, runs interactive branching prompts with saved state, installs packages/DMGs across OSes, checks/applies/verifies every step idempotently, and validates manifests statically. |
+| **Task (`Taskfile.yml`)** | Modern YAML task runner with `status:` checks and confirm prompts | `Taskfile` is a general task runner; repos still hand-write shell scripts for OS detection, package/app installs, multiselect wizards, and symlink conflict checks. `carryon` makes those first-class primitives. |
+| **just** | Clean per-repo command runner | `just` has no idempotency model, package abstraction, machine detection, or interactive prompt state. |
+| **Ansible (`connection: local`)** | Full configuration management in YAML (Python) | Closest in capability (idempotent modules, `vars_prompt`, `--check`), but requires a Python runtime and verbose playbook/role boilerplate. `carryon` is a single static binary built for a 40-line drop-in repo manifest. |
+| **Comtrya** | Single-binary Rust localhost provisioner | Strong declarative local provisioning, but no interactive branching prompt wizard, no login handoffs, and no `--answers` non-interactive replay. |
+| **Homebrew Bundle (`Brewfile`)** | Declarative macOS/Linux CLI and GUI app (`cask`, `mas`) installs | Packages only. No interactive prompts, no non-cask `.dmg` installs, no conditional symlink fan-out, and no interactive login handoffs. |
+| **mise / Devbox / Flox / devenv** | Isolated, reproducible project runtimes and CLI environments | Strictly CLI/headless toolchains. None manage macOS GUI `.app`/`.dmg` installs, interactive branching wizards, or interactive login handoffs. |
+| **Chezmoi** | Personal dotfiles templating, prompts, and home-dir sync | Built to manage one user's entire home directory, not as a drop-in setup runner embedded inside third-party repositories. |
+| **Dotbot** | Lightweight YAML dotfiles symlink bootstrapper | Specializes in symlinks and raw shell hooks; no built-in machine/app detection, package adapters, or interactive branching prompts. |
+| **Metapac** | Declarative multi-backend package synchronization | Strictly package sync across package managers; no prompts, symlinks, app detection, or login handoffs. |
+| **Ota (`ota.yaml`)** | Per-repo readiness and execution contract for humans, CI, and agents | Focuses on repo toolchains, tasks, and agent guardrails (`writable_paths`, `safe_tasks`), not macOS GUI apps (`.dmg`/casks), interactive branching prompts, or login handoffs. |
+| **pyinfra** | Python-native local and remote infrastructure automation | Requires Python and reads like infrastructure-as-code rather than a drop-in declarative repo manifest with built-in TUI prompts. |
+| **gum** | Interactive terminal prompt components for shell scripts | Only provides the prompt UI; it is not a manifest runner, detector, or idempotent provisioner. |
 
 ## Install
 
-### macOS & Linux / WSL (bash / curl)
+Prebuilt binary (macOS / Linux):
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/arjunprakash027/carryon/main/install.sh | sh
 ```
-Installs `carryon` to `~/.local/bin/carryon` and verifies its SHA-256 checksum.
 
-### Windows (PowerShell)
-```powershell
-irm https://raw.githubusercontent.com/arjunprakash027/carryon/main/install.ps1 | iex
-```
-Installs `carryon.exe` to `%USERPROFILE%\.local\bin\carryon.exe`, verifies its SHA-256 checksum, and adds it to your user `PATH`.
+Or build from source (Go 1.27+):
 
-### From source (Go 1.24+)
 ```sh
 go install github.com/arjunprakash027/carryon/cmd/carryon@latest
 ```
 
----
-
-## Quickstart
+## Usage
 
 ```sh
-cd your-repo
-carryon validate .         # static schema + expression check (runs zero commands)
-carryon check .            # dry-run preview (never mutates anything)
-carryon                    # detect -> prompt -> apply -> verify
-carryon --reconfigure      # re-ask prompts, ignoring saved .carryon.state
-carryon schema             # emit versioned JSON Schema
+carryon [--reconfigure] [--answers file.json] [path]
+carryon check [--json] [path]
+carryon validate [path]
+carryon schema
+carryon version
 ```
 
----
+- `carryon [path]` — detect state, run any unanswered prompts, and apply missing steps (`check -> apply -> verify`).
+- `carryon --reconfigure [path]` — re-prompt and overwrite choices saved in `.carryon.state`.
+- `carryon --answers answers.json [path]` — non-interactive run for CI or agents; fails fast if an unverified `interactive: true` step is reached.
+- `carryon check [--json] [path]` — read-only audit of what is satisfied, missing, skipped, or unknown.
+- `carryon validate [path]` — statically validate YAML fields, OS/adapter rules, and `when`/`default` expressions without running commands.
+- `carryon schema` — print the JSON Schema for `carryon.yml`.
 
 ## Example `carryon.yml`
 
@@ -88,7 +93,7 @@ detect:
   has_claude:  { cmd: claude }
   has_pi:      { cmd: pi }
   has_herdr:   { app: Herdr }
-  has_egolite: { cmd: ego-browser }
+  has_egolite: { app: "ego lite" }
 
 prompts:
   - id: agents
@@ -102,17 +107,23 @@ steps:
     dir:
       paths: [./output, ./job_applications, ./knowledge_base]
 
-  - name: Clone shared templates
-    git:
-      repo: "example-org/shared-templates"
-      path: ./templates
+  - name: Install Ego Lite
+    when: "os == 'darwin' && !has_egolite"
+    pkg:
+      macos:
+        dmg: "https://cdn.ego.app/ego-lite.dmg"
+        app_name: "ego lite.app"
+
+  - name: Install Herdr
+    when: "os == 'darwin' && !has_herdr"
+    pkg:
+      macos: { cask: herdr-app }
 
   - name: Install Claude Code
     when: "'claude-code' in agents && !has_claude"
     pkg:
       macos: { brew: claude-code }
       linux: { npm: "@anthropic-ai/claude-code" }
-      windows: { npm: "@anthropic-ai/claude-code" }
 
   - name: Log in to Codex in Pi
     when: "'codex' in agents"
@@ -125,6 +136,7 @@ steps:
   - name: Link repo skills
     link:
       source: ./skills
+      mode: symlink
       targets:
         - when: "'claude-code' in agents || has_claude"
           path: ~/.claude/skills
@@ -132,29 +144,4 @@ steps:
           path: ~/.agents/skills
 ```
 
----
-
-## The 5 Primitives
-
-| Primitive | Purpose |
-|---|---|
-| `dir` | Ensure workspace directories exist |
-| `link` | Symlink (default, one link per child) or copy files, folders, and agent skills without clobbering existing files |
-| `pkg` | Install packages/apps per OS (`macos`: `brew`, `cask`, `dmg`, `npm`, `uv`, `mise`; `linux`: `apt`, `brew`, `npm`, `uv`, `mise`; `windows`: `winget`, `npm`, `uv`, `mise`) |
-| `run` | Run checked shell commands (`sh` on Unix, PowerShell on Windows) and `interactive: true` login handoffs |
-| `git` | Clone (and optionally fast-forward update) GitHub / Git repositories (`owner/repo` shorthand or full URL) |
-
----
-
-## Contributing & Community Help
-
-`carryon` is an early pre-release and community help is genuinely appreciated:
-- Try writing a `carryon.yml` for one of your repos and report rough edges or confusing error messages.
-- Test on different Linux distros, WSL2, and native Windows setups.
-- Open issues for missing package adapters or manifest ergonomics, or submit PRs with tests (`go test -race ./...`).
-
----
-
-## License
-
-[MIT](LICENSE)
+See [GRAMMAR.md](GRAMMAR.md) for the complete manifest specification.
