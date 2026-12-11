@@ -9,12 +9,12 @@ import (
 	"sort"
 	"strings"
 
-	"carryon/internal/detect"
-	"carryon/internal/expr"
-	"carryon/internal/manifest"
-	"carryon/internal/prompt"
-	"carryon/internal/state"
-	"carryon/internal/steps"
+	"github.com/arjunprakash027/carryon/internal/detect"
+	"github.com/arjunprakash027/carryon/internal/expr"
+	"github.com/arjunprakash027/carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/prompt"
+	"github.com/arjunprakash027/carryon/internal/state"
+	"github.com/arjunprakash027/carryon/internal/steps"
 )
 
 // Options configures Check and Apply execution.

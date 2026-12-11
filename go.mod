@@ -1,4 +1,4 @@
-module carryon
+module github.com/arjunprakash027/carryon
 
 go 1.27.3
 

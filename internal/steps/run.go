@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/manifest"
 )
 
 func resolveRunCommand(step *manifest.RunStep, osName string) (string, bool) {

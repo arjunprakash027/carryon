@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/manifest"
 )
 
 type fakeRunner struct {

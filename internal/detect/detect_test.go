@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/manifest"
 )
 
 func TestRunAllDetectorsDarwin(t *testing.T) {

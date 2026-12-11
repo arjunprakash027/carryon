@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"carryon/internal/detect"
-	"carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/detect"
+	"github.com/arjunprakash027/carryon/internal/manifest"
 )
 
 // NormalizeRepoURL expands GitHub "owner/repo" shorthand to an HTTPS GitHub URL.

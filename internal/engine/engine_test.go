@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"carryon/internal/manifest"
-	"carryon/internal/steps"
+	"github.com/arjunprakash027/carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/steps"
 )
 
 func TestCheckReportsUnknownForUnansweredPrompts(t *testing.T) {

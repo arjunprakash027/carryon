@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"carryon/internal/expr"
+	"github.com/arjunprakash027/carryon/internal/expr"
 	"gopkg.in/yaml.v3"
 )
 

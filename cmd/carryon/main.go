@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"carryon/internal/engine"
-	"carryon/internal/manifest"
-	"carryon/internal/prompt"
+	"github.com/arjunprakash027/carryon/internal/engine"
+	"github.com/arjunprakash027/carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/prompt"
 )
 
 var version = "0.1.0-dev"

@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/manifest"
 )
 
 func TestResolveNonInteractiveAnswers(t *testing.T) {

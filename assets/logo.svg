@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="carryon logo">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Telescoping handle -->
+  <path d="M48 34V22a6 6 0 0 1 6-6h20a6 6 0 0 1 6 6v12" fill="none" stroke="#94A3B8" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- Wheels -->
+  <rect x="34" y="108" width="12" height="10" rx="4" fill="#64748B"/>
+  <rect x="82" y="108" width="12" height="10" rx="4" fill="#64748B"/>
+
+  <!-- Carry-on suitcase body -->
+  <rect x="22" y="32" width="84" height="78" rx="14" fill="url(#bg)" stroke="#334155" stroke-width="3"/>
+
+  <!-- Subtle vertical ribs -->
+  <line x1="36" y1="42" x2="36" y2="100" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
+  <line x1="92" y1="42" x2="92" y2="100" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Terminal prompt >_ inside -->
+  <path d="M46 61l13 10-13 10" fill="none" stroke="url(#accent)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="65" y1="81" x2="82" y2="81" stroke="url(#accent)" stroke-width="5.5" stroke-linecap="round"/>
+</svg>

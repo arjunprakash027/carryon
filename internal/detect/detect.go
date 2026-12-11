@@ -8,7 +8,7 @@ import (
 	"runtime"
 	"strings"
 
-	"carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/manifest"
 )
 
 // Options configures machine-state detection and allows deterministic overrides in tests.

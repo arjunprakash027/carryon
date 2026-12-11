@@ -6,8 +6,8 @@ import (
 	"os"
 	"slices"
 
-	"carryon/internal/expr"
-	"carryon/internal/manifest"
+	"github.com/arjunprakash027/carryon/internal/expr"
+	"github.com/arjunprakash027/carryon/internal/manifest"
 	"github.com/charmbracelet/huh"
 )
 
