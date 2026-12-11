@@ -91,10 +91,59 @@ func Run(rules map[string]manifest.DetectRule, opts Options) map[string]any {
 // AppExists checks whether an application is installed on the target OS.
 func AppExists(name string, opts Options) bool {
 	opts = opts.withDefaults()
-	if opts.OS == "darwin" {
+	switch opts.OS {
+	case "darwin":
 		return darwinAppExists(name, opts)
+	case "windows":
+		return windowsAppExists(name, opts)
+	default:
+		return linuxAppExists(name, opts)
 	}
-	return linuxAppExists(name, opts)
+}
+
+func windowsAppExists(name string, opts Options) bool {
+	base := strings.TrimSpace(name)
+	if base == "" {
+		return false
+	}
+	if _, err := opts.LookPath(base); err == nil {
+		return true
+	}
+	if lower := strings.ToLower(base); lower != base {
+		if _, err := opts.LookPath(lower); err == nil {
+			return true
+		}
+	}
+
+	dirs := opts.AppDirs
+	if len(dirs) == 0 {
+		for _, envKey := range []string{"ProgramFiles", "ProgramFiles(x86)"} {
+			if v, ok := opts.LookupEnv(envKey); ok && v != "" {
+				dirs = append(dirs, v)
+			}
+		}
+		if localApp, ok := opts.LookupEnv("LOCALAPPDATA"); ok && localApp != "" {
+			dirs = append(dirs, filepath.Join(localApp, "Programs"), localApp)
+		}
+	}
+
+	wantExe := strings.ToLower(base)
+	if !strings.HasSuffix(wantExe, ".exe") {
+		wantExe += ".exe"
+	}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			ename := strings.ToLower(entry.Name())
+			if ename == strings.ToLower(base) || ename == wantExe {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func darwinAppExists(name string, opts Options) bool {

@@ -379,6 +379,8 @@ func checkStep(ctx context.Context, step *manifest.Step, env map[string]any, una
 		return steps.CheckPkg(ctx, step.Pkg, sctx)
 	case step.Run != nil:
 		return steps.CheckRun(ctx, step.Run, sctx)
+	case step.Git != nil:
+		return steps.CheckGit(ctx, step.Git, sctx)
 	default:
 		return steps.CheckResult{Status: steps.StatusFailed}, fmt.Errorf("step %q has no action", step.Name)
 	}
@@ -398,6 +400,8 @@ func applyStep(ctx context.Context, step *manifest.Step, env map[string]any, sct
 		return steps.ApplyPkg(ctx, step.Pkg, sctx)
 	case step.Run != nil:
 		return steps.ApplyRun(ctx, step.Name, step.Run, sctx)
+	case step.Git != nil:
+		return steps.ApplyGit(ctx, step.Git, sctx)
 	default:
 		return fmt.Errorf("step %q has no action", step.Name)
 	}

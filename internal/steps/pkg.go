@@ -61,6 +61,21 @@ func resolvePkgAdapter(step *manifest.PkgStep, osName string) (*pkgAdapter, bool
 		case l.Mise != "":
 			return &pkgAdapter{kind: "mise", name: l.Mise, version: l.Version}, true
 		}
+	case "windows":
+		if step.Windows == nil {
+			return nil, false
+		}
+		w := step.Windows
+		switch {
+		case w.Winget != "":
+			return &pkgAdapter{kind: "winget", name: w.Winget, version: w.Version}, true
+		case w.NPM != "":
+			return &pkgAdapter{kind: "npm", name: w.NPM, version: w.Version}, true
+		case w.UV != "":
+			return &pkgAdapter{kind: "uv", name: w.UV, version: w.Version}, true
+		case w.Mise != "":
+			return &pkgAdapter{kind: "mise", name: w.Mise, version: w.Version}, true
+		}
 	}
 	return nil, false
 }
@@ -150,6 +165,8 @@ func adapterToolBinary(kind string) string {
 		return "uv"
 	case "mise":
 		return "mise"
+	case "winget":
+		return "winget"
 	default:
 		return kind
 	}
@@ -169,6 +186,12 @@ func isPkgInstalled(ctx context.Context, runner CommandRunner, dir string, a *pk
 			return false, nil
 		}
 		return strings.Contains(stdout, "install ok installed"), nil
+	case "winget":
+		stdout, _, err := runner.Run(ctx, dir, "winget", "list", "--exact", "--id", a.name, "--accept-source-agreements")
+		if err != nil {
+			return false, nil
+		}
+		return strings.Contains(strings.ToLower(stdout), strings.ToLower(a.name)), nil
 	case "npm":
 		_, _, err := runner.Run(ctx, dir, "npm", "list", "-g", "--depth=0", a.name)
 		return err == nil, nil
@@ -229,6 +252,12 @@ func installCommand(a *pkgAdapter) (string, []string) {
 			pkg = pkg + "@" + a.version
 		}
 		return "mise", []string{"use", "-g", pkg}
+	case "winget":
+		args := []string{"install", "--exact", "--id", a.name, "--accept-package-agreements", "--accept-source-agreements"}
+		if a.version != "" {
+			args = append(args, "--version", a.version)
+		}
+		return "winget", args
 	default:
 		return a.kind, []string{a.name}
 	}

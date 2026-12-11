@@ -112,30 +112,45 @@ Semantics:
 
 ### 3.3 `pkg`
 
-Installs a package or application using an OS-appropriate adapter. At least one of `macos` or `linux` must be defined.
+Installs a package or application using an OS-appropriate adapter. At least one of `macos`, `linux`, or `windows` must be defined.
 
 Allowed adapters by OS (enforced by schema and `carryon validate`):
 - `macos`: **exactly one** of `brew`, `cask`, `dmg`, `npm`, `uv`, `mise` (+ optional `version`). When `dmg` is used, `app_name` is required and `sha256` is optional. `app_name` and `sha256` are invalid without `dmg`.
-- `linux`: **exactly one** of `apt`, `brew`, `npm`, `uv`, `mise` (+ optional `version`). `cask` and `dmg` are rejected by `validate`.
+- `linux`: **exactly one** of `apt`, `brew`, `npm`, `uv`, `mise` (+ optional `version`). `cask`, `dmg`, and `winget` are rejected by `validate`.
+- `windows`: **exactly one** of `winget`, `npm`, `uv`, `mise` (+ optional `version`). `brew`, `cask`, `dmg`, and `apt` are rejected by `validate`.
 
 Runtime behavior:
-- If a `pkg` step only defines `macos:` and runs on `linux` (or vice versa), it is marked `SKIP (not for <os>)`.
+- If a `pkg` step does not define an adapter for the current OS, it is marked `SKIP (not for <os>)`.
 - If the required package manager is missing or installation fails, execution stops loudly.
 
 ### 3.4 `run`
 
-Executes a shell command with optional idempotency `check` and interactive handoff.
+Executes a shell command (`sh -c` on macOS/Linux, `powershell -NoProfile -ExecutionPolicy Bypass -Command` on Windows) with optional idempotency `check` and interactive handoff.
 
 | Field | Type | Semantics |
 |---|---|---|
-| `cmd` | string | Cross-platform shell command. Cannot be combined with `macos` or `linux`. |
+| `cmd` | string | Cross-platform shell command. Cannot be combined with `macos`, `linux`, or `windows`. |
 | `macos` | string | macOS-only shell command. |
 | `linux` | string | Linux/WSL-only shell command. |
+| `windows` | string | Windows PowerShell command. |
 | `check` | string | Shell command that exits `0` when the step is already satisfied (used before and after apply). |
 | `message` | string | Human-readable instruction shown before running (especially for login handoffs). |
 | `interactive` | bool | Connects stdin/stdout/stderr directly to the terminal. Under `--answers` (non-interactive mode), an unverified `interactive: true` step fails fast instead of hanging on stdin. |
 
-At least one of `cmd`, `macos`, or `linux` must be set.
+At least one of `cmd`, `macos`, `linux`, or `windows` must be set.
+
+### 3.5 `git`
+
+Clones (and optionally fast-forward updates) a Git / GitHub repository.
+
+| Field | Type | Semantics |
+|---|---|---|
+| `repo` | string | GitHub `owner/repo` shorthand (expands to `https://github.com/owner/repo.git`) or full `https://` / `git@` URL. |
+| `path` | string | Destination directory (relative to manifest dir or `~/`). |
+| `ref` | string | Optional branch or tag (`git clone --branch <ref>`). |
+| `update` | bool | Optional. If `true` and already cloned, runs `git pull --ff-only` (fails loudly if dirty/diverged). Default `false` (skip once cloned). |
+
+Conflict rule: if `path` exists and is a non-empty non-git directory or points to a different `origin` remote, `carryon` fails loudly and never overwrites it.
 
 ## 4. Worked Examples
 

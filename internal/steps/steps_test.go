@@ -267,3 +267,114 @@ func TestPkgDMGSHA256MismatchFails(t *testing.T) {
 		t.Fatalf("expected sha256 mismatch error, got %v", err)
 	}
 }
+
+func TestNormalizeRepoURL(t *testing.T) {
+	if got := NormalizeRepoURL("arjun/resume-curator"); got != "https://github.com/arjun/resume-curator.git" {
+		t.Fatalf("got %q", got)
+	}
+	if got := NormalizeRepoURL("https://github.com/arjun/carryon.git"); got != "https://github.com/arjun/carryon.git" {
+		t.Fatalf("got %q", got)
+	}
+	if got := NormalizeRepoURL("git@github.com:arjun/carryon.git"); got != "git@github.com:arjun/carryon.git" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestGitCloneIdempotentAndConflict(t *testing.T) {
+	tmp := t.TempDir()
+	origin := filepath.Join(tmp, "origin.git")
+	runner := ExecRunner{}
+	if _, _, err := runner.Run(context.Background(), tmp, "git", "init", "--bare", origin); err != nil {
+		t.Fatalf("git init --bare: %v", err)
+	}
+
+	dst := filepath.Join(tmp, "cloned")
+	step := &manifest.GitStep{Repo: origin, Path: dst}
+	sctx := Context{OS: "darwin", ManifestDir: tmp, HomeDir: tmp}
+
+	res, err := CheckGit(context.Background(), step, sctx)
+	if err != nil || res.Status != StatusMissing {
+		t.Fatalf("expected missing before clone, got %+v err=%v", res, err)
+	}
+	if err := ApplyGit(context.Background(), step, sctx); err != nil {
+		t.Fatalf("ApplyGit: %v", err)
+	}
+	res, err = CheckGit(context.Background(), step, sctx)
+	if err != nil || res.Status != StatusSatisfied {
+		t.Fatalf("expected satisfied after clone, got %+v err=%v", res, err)
+	}
+
+	// Non-git non-empty directory must fail loudly with StatusConflict
+	badDir := filepath.Join(tmp, "occupied")
+	if err := os.MkdirAll(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badDir, "file.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = CheckGit(context.Background(), &manifest.GitStep{Repo: origin, Path: badDir}, sctx)
+	if err == nil || res.Status != StatusConflict {
+		t.Fatalf("expected conflict on non-git dir, got %+v err=%v", res, err)
+	}
+}
+
+func TestPkgWindowsWingetAdapter(t *testing.T) {
+	fr := &fakeRunner{
+		lookPaths: map[string]bool{"winget": true},
+		runFunc: func(name string, args ...string) (string, string, error) {
+			if name == "winget" && len(args) > 0 && args[0] == "list" {
+				return "", "", errors.New("not found")
+			}
+			return "", "", nil
+		},
+	}
+	step := &manifest.PkgStep{
+		Windows: &manifest.WindowsPkg{Winget: "Git.Git", Version: "2.47.0"},
+	}
+	sctx := Context{OS: "windows", ManifestDir: t.TempDir(), Runner: fr}
+	res, err := CheckPkg(context.Background(), step, sctx)
+	if err != nil || res.Status != StatusMissing {
+		t.Fatalf("expected missing, got %+v err=%v", res, err)
+	}
+	if err := ApplyPkg(context.Background(), step, sctx); err != nil {
+		t.Fatalf("ApplyPkg: %v", err)
+	}
+	want := "winget install --exact --id Git.Git --accept-package-agreements --accept-source-agreements --version 2.47.0"
+	found := false
+	for _, c := range fr.calls {
+		if c == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected call %q, got %v", want, fr.calls)
+	}
+}
+
+func TestLinkSkipsAppleMetadata(t *testing.T) {
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "skills")
+	dst := filepath.Join(tmp, "target")
+	if err := os.MkdirAll(filepath.Join(src, "real-skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, ".DS_Store"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "._real-skill"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	step := &manifest.LinkStep{Source: src}
+	if err := ApplyLink(step, []string{dst}, Context{ManifestDir: tmp, HomeDir: tmp}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "real-skill")); err != nil {
+		t.Fatalf("expected real-skill symlink: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ".DS_Store")); !os.IsNotExist(err) {
+		t.Fatalf("expected .DS_Store skipped")
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "._real-skill")); !os.IsNotExist(err) {
+		t.Fatalf("expected ._real-skill skipped")
+	}
+}

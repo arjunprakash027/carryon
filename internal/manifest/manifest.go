@@ -57,6 +57,15 @@ type Step struct {
 	Link *LinkStep `yaml:"link,omitempty" json:"link,omitempty"`
 	Pkg  *PkgStep  `yaml:"pkg,omitempty" json:"pkg,omitempty"`
 	Run  *RunStep  `yaml:"run,omitempty" json:"run,omitempty"`
+	Git  *GitStep  `yaml:"git,omitempty" json:"git,omitempty"`
+}
+
+// GitStep clones (and optionally fast-forward updates) a Git / GitHub repository.
+type GitStep struct {
+	Repo   string `yaml:"repo" json:"repo" jsonschema:"required,minLength=1"`
+	Path   string `yaml:"path" json:"path" jsonschema:"required,minLength=1"`
+	Ref    string `yaml:"ref,omitempty" json:"ref,omitempty"`
+	Update bool   `yaml:"update,omitempty" json:"update,omitempty"`
 }
 
 // DirStep ensures one or more directories exist.
@@ -79,8 +88,9 @@ type LinkTarget struct {
 
 // PkgStep installs a package or application using an OS-appropriate adapter.
 type PkgStep struct {
-	MacOS *MacOSPkg `yaml:"macos,omitempty" json:"macos,omitempty"`
-	Linux *LinuxPkg `yaml:"linux,omitempty" json:"linux,omitempty"`
+	MacOS   *MacOSPkg   `yaml:"macos,omitempty" json:"macos,omitempty"`
+	Linux   *LinuxPkg   `yaml:"linux,omitempty" json:"linux,omitempty"`
+	Windows *WindowsPkg `yaml:"windows,omitempty" json:"windows,omitempty"`
 }
 
 // MacOSPkg defines macOS-only package adapters.
@@ -106,11 +116,21 @@ type LinuxPkg struct {
 	Version string `yaml:"version,omitempty" json:"version,omitempty"`
 }
 
+// WindowsPkg defines native Windows package adapters.
+type WindowsPkg struct {
+	Winget  string `yaml:"winget,omitempty" json:"winget,omitempty"`
+	NPM     string `yaml:"npm,omitempty" json:"npm,omitempty"`
+	UV      string `yaml:"uv,omitempty" json:"uv,omitempty"`
+	Mise    string `yaml:"mise,omitempty" json:"mise,omitempty"`
+	Version string `yaml:"version,omitempty" json:"version,omitempty"`
+}
+
 // RunStep executes a shell command with optional idempotency check and interactive handoff.
 type RunStep struct {
 	Cmd         string `yaml:"cmd,omitempty" json:"cmd,omitempty"`
 	MacOS       string `yaml:"macos,omitempty" json:"macos,omitempty"`
 	Linux       string `yaml:"linux,omitempty" json:"linux,omitempty"`
+	Windows     string `yaml:"windows,omitempty" json:"windows,omitempty"`
 	Check       string `yaml:"check,omitempty" json:"check,omitempty"`
 	Message     string `yaml:"message,omitempty" json:"message,omitempty"`
 	Interactive bool   `yaml:"interactive,omitempty" json:"interactive,omitempty"`
@@ -335,8 +355,11 @@ func Validate(m *Manifest) error {
 		if s.Run != nil {
 			actionCount++
 		}
+		if s.Git != nil {
+			actionCount++
+		}
 		if actionCount != 1 {
-			errs = append(errs, fmt.Errorf("%s: exactly one of dir, link, pkg, or run must be set (got %d)", prefix, actionCount))
+			errs = append(errs, fmt.Errorf("%s: exactly one of dir, link, pkg, run, or git must be set (got %d)", prefix, actionCount))
 			continue
 		}
 
@@ -351,6 +374,9 @@ func Validate(m *Manifest) error {
 		}
 		if s.Run != nil {
 			errs = append(errs, validateRun(prefix+".run", s.Run)...)
+		}
+		if s.Git != nil {
+			errs = append(errs, validateGit(prefix+".git", s.Git)...)
 		}
 	}
 
@@ -397,8 +423,8 @@ func validateLink(prefix string, l *LinkStep, env map[string]any) []error {
 
 func validatePkg(prefix string, p *PkgStep) []error {
 	var errs []error
-	if p.MacOS == nil && p.Linux == nil {
-		errs = append(errs, fmt.Errorf("%s: at least one of macos or linux must be set", prefix))
+	if p.MacOS == nil && p.Linux == nil && p.Windows == nil {
+		errs = append(errs, fmt.Errorf("%s: at least one of macos, linux, or windows must be set", prefix))
 		return errs
 	}
 	if p.MacOS != nil {
@@ -421,6 +447,13 @@ func validatePkg(prefix string, p *PkgStep) []error {
 			errs = append(errs, fmt.Errorf("%s.linux: exactly one of apt, brew, npm, uv, or mise must be set (got %d)", prefix, adapters))
 		}
 	}
+	if p.Windows != nil {
+		w := p.Windows
+		adapters := countNonEmpty(w.Winget, w.NPM, w.UV, w.Mise)
+		if adapters != 1 {
+			errs = append(errs, fmt.Errorf("%s.windows: exactly one of winget, npm, uv, or mise must be set (got %d)", prefix, adapters))
+		}
+	}
 	return errs
 }
 
@@ -429,12 +462,24 @@ func validateRun(prefix string, r *RunStep) []error {
 	hasCmd := strings.TrimSpace(r.Cmd) != ""
 	hasMacOS := strings.TrimSpace(r.MacOS) != ""
 	hasLinux := strings.TrimSpace(r.Linux) != ""
+	hasWindows := strings.TrimSpace(r.Windows) != ""
 
-	if !hasCmd && !hasMacOS && !hasLinux {
-		errs = append(errs, fmt.Errorf("%s: at least one of cmd, macos, or linux must be set", prefix))
+	if !hasCmd && !hasMacOS && !hasLinux && !hasWindows {
+		errs = append(errs, fmt.Errorf("%s: at least one of cmd, macos, linux, or windows must be set", prefix))
 	}
-	if hasCmd && (hasMacOS || hasLinux) {
-		errs = append(errs, fmt.Errorf("%s: cmd cannot be combined with macos or linux", prefix))
+	if hasCmd && (hasMacOS || hasLinux || hasWindows) {
+		errs = append(errs, fmt.Errorf("%s: cmd cannot be combined with macos, linux, or windows", prefix))
+	}
+	return errs
+}
+
+func validateGit(prefix string, g *GitStep) []error {
+	var errs []error
+	if strings.TrimSpace(g.Repo) == "" {
+		errs = append(errs, fmt.Errorf("%s.repo: required", prefix))
+	}
+	if strings.TrimSpace(g.Path) == "" {
+		errs = append(errs, fmt.Errorf("%s.path: required", prefix))
 	}
 	return errs
 }

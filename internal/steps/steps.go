@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os/exec"
+	"runtime"
 )
 
 // Status represents the outcome or state of a step check/execution.
@@ -50,8 +51,15 @@ func (ExecRunner) Run(ctx context.Context, dir string, name string, args ...stri
 	return outBuf.String(), errBuf.String(), err
 }
 
+func shellCommand(ctx context.Context, script string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		return exec.CommandContext(ctx, "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script)
+	}
+	return exec.CommandContext(ctx, "sh", "-c", script)
+}
+
 func (ExecRunner) RunShell(ctx context.Context, dir string, script string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, "sh", "-c", script)
+	cmd := shellCommand(ctx, script)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -63,7 +71,7 @@ func (ExecRunner) RunShell(ctx context.Context, dir string, script string) (stri
 }
 
 func (ExecRunner) RunInteractive(ctx context.Context, dir string, script string, stdin io.Reader, stdout, stderr io.Writer) error {
-	cmd := exec.CommandContext(ctx, "sh", "-c", script)
+	cmd := shellCommand(ctx, script)
 	if dir != "" {
 		cmd.Dir = dir
 	}

@@ -21,6 +21,10 @@ func resolveRunCommand(step *manifest.RunStep, osName string) (string, bool) {
 		if step.Linux != "" {
 			return step.Linux, true
 		}
+	case "windows":
+		if step.Windows != "" {
+			return step.Windows, true
+		}
 	}
 	return "", false
 }

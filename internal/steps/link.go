@@ -37,9 +37,13 @@ func resolveLinkPairs(step *manifest.LinkStep, targetPaths []string, sctx Contex
 		for _, rawTarget := range targetPaths {
 			dstDir := detect.ExpandPath(rawTarget, sctx.ManifestDir, sctx.HomeDir)
 			for _, entry := range entries {
+				name := entry.Name()
+				if name == ".DS_Store" || strings.HasPrefix(name, "._") {
+					continue
+				}
 				pairs = append(pairs, linkPair{
-					src: filepath.Join(absSrc, entry.Name()),
-					dst: filepath.Join(dstDir, entry.Name()),
+					src: filepath.Join(absSrc, name),
+					dst: filepath.Join(dstDir, name),
 				})
 			}
 		}
