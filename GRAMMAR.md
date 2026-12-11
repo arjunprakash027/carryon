@@ -42,8 +42,8 @@ Each prompt collects one user choice and persists it in gitignored `.carryon.sta
 | `type` | enum | yes | One of `select`, `multiselect`, `confirm`, `input`. |
 | `message` | string | yes | Non-empty prompt label. |
 | `options` | `[]string` | `select` / `multiselect` | Non-empty unique non-empty strings. Forbidden on `confirm` and `input`. |
-| `default` | expr | no | Expression evaluated against built-ins, `detect`, and earlier prompts. |
-| `when` | bool expr | no | Boolean expression evaluated against built-ins, `detect`, and earlier prompts. |
+| `default` | YAML value | no | Plain YAML value matching the prompt type: `string` (`select`/`input`), `[]string` (`multiselect`), or `bool` (`confirm`). Expression strings are not supported. |
+| `when` | `When` object | no | Structured boolean condition evaluated against `os`, `detect`, and earlier prompts. |
 
 Runtime answer types:
 - `select` -> `string`
@@ -51,31 +51,33 @@ Runtime answer types:
 - `confirm` -> `bool`
 - `input` -> `string`
 
-### 2.3 Expressions (`when` and `default`)
+### 2.3 Structured Conditions (`when`)
 
-Expressions use [`expr-lang/expr`](https://expr-lang.org/docs/language-definition).
+`when` is a structured YAML mapping (string expressions are rejected by `carryon validate`). At least one condition field must be set; multiple fields in the same `when` block are **ANDed** together.
 
-Built-in variables (always defined):
-- `os`: Go `runtime.GOOS` (`"darwin"`, `"linux"`, `"windows"`).
-- `arch`: Go `runtime.GOARCH` (`"arm64"`, `"amd64"`).
+| Field | Type | Semantics |
+|---|---|---|
+| `os` | `string` or `[]string` | Matches current `runtime.GOOS` (`"darwin"`, `"linux"`, `"windows"`). |
+| `all` | `[]string` | All listed boolean facts (`detect` keys or `confirm` prompt IDs) must be `true`. |
+| `any` | `[]string` | At least one listed boolean fact must be `true`. |
+| `one_of` | `[]string` | Exactly one listed boolean fact must be `true` (XOR). |
+| `not` | `[]string` | All listed boolean facts must be `false`. |
+| `selected` | `map[string]MatchValue` | Matches prompt answers by prompt ID. `confirm` prompts require a `bool`; `select`, `multiselect`, and `input` prompts accept a `string` or non-empty `[]string` (true if any listed value matches). |
 
-Common operators:
-- Equality / comparison: `==`, `!=`
-- Logical: `&&`, `||`, `!`
-- Membership: `'claude-code' in agents`
-- Ternary: `has_claude ? ['claude-code'] : []`
-
-Every identifier referenced in `when` or `default` must be declared in built-ins, `detect`, or `prompts` (for prompt `when`/`default`, only earlier prompts are in scope). Undefined variables fail `carryon validate`.
+Static validation rules:
+- Every key in `all`, `any`, `one_of`, and `not` must be a declared `detect` key or `confirm` prompt ID (for prompt `when`, only earlier prompts are in scope).
+- Every key in `selected` must be a declared prompt ID, and for `select`/`multiselect` prompts every listed value must be in the prompt's `options`.
+- Empty `when: {}` or string `when:` fails `carryon validate`.
 
 ## 3. Step Primitives (`steps`)
 
-Every step follows the universal rule: **`check -> apply (only if missing) -> verify`**.
+Every step (except `agent`, which is launch-only) follows the universal rule: **`check -> apply (only if missing) -> verify`**.
 Sequential execution stops immediately on the first failing step with a non-zero exit code.
 
 Common step fields:
 - `name` (required): human-readable step title.
-- `when` (optional): boolean expression; if `false`, step is skipped. Under `carryon check`, if `when` references an unanswered prompt, status is reported as `unknown` without prompting.
-- **Exactly one** of `dir`, `link`, `pkg`, or `run` must be set.
+- `when` (optional): structured boolean condition; if `false`, step is skipped. Under `carryon check`, if `when` references an unanswered prompt, status is reported as `unknown` without prompting.
+- **Exactly one** of `dir`, `link`, `pkg`, `run`, `git`, or `agent` must be set.
 
 ### 3.1 `dir`
 
@@ -97,9 +99,13 @@ Symlinks (default) or copies a file or directory into one or more target directo
     source: ./skills
     mode: symlink       # optional: symlink (default) | copy
     targets:
-      - when: "'claude-code' in agents || has_claude"
+      - when:
+          selected:
+            agents: claude-code
         path: ~/.claude/skills
-      - when: "'codex' in agents || has_pi"
+      - when:
+          selected:
+            agents: [antigravity, codex]
         path: ~/.agents/skills
 ```
 
@@ -152,6 +158,37 @@ Clones (and optionally fast-forward updates) a Git / GitHub repository.
 
 Conflict rule: if `path` exists and is a non-empty non-git directory or points to a different `origin` remote, `carryon` fails loudly and never overwrites it.
 
+### 3.6 `agent`
+
+Launches a background coding agent session managed by Herdr (`hc run --bg --outlive-parent --json`).
+
+| Field | Type | Required | Semantics |
+|---|---|---|---|
+| `harness` | enum | yes | One of `claude`, `pi`, `codex`, or `agy`. |
+| `prompt` | string | one of `prompt` / `prompt_file` | Inline prompt passed to the agent. Mutually exclusive with `prompt_file`. |
+| `prompt_file` | string | one of `prompt` / `prompt_file` | Path to a prompt file (manifest-relative or `~/`); read and embedded on launch. Mutually exclusive with `prompt`. |
+| `model` | string | no | Optional model identifier passed via `--model <model>`. |
+| `cwd` | string | no | Working directory for the agent session (manifest-relative or `~/`, defaults to manifest directory). |
+
+```yaml
+- name: Run onboarding verification
+  agent:
+    harness: codex
+    model: gpt-5.3-codex
+    cwd: .
+    prompt_file: ./prompts/verify.md
+```
+
+Runtime behavior:
+- **No `check` and no `wait`**: `agent` steps always launch on apply and return immediately after `hc run --bg` succeeds (printing `hc attach <address>` when `hc` returns a terminal address).
+- **Binary verification**: both `hc` and the configured `harness` binary must exist on `PATH`; `carryon` fails loudly if either is missing.
+- **Harness invocations**:
+  - `claude`: `claude [--model <model>] <prompt>`
+  - `pi`: `pi [--model <model>] <prompt>`
+  - `codex`: `codex --no-daemon [--model <model>] <prompt>`
+  - `agy`: `agy [--model <model>] --prompt-interactive <prompt>`
+- If `HERDR_SPACE` is set in the environment, `carryon` attaches `--label herdr.space=<value>`.
+
 ## 4. Worked Examples
 
 ### 4.1 Agent Workflow (`resume-curator`)
@@ -171,7 +208,7 @@ prompts:
     type: multiselect
     message: "Which coding agents do you use?"
     options: [claude-code, antigravity, codex]
-    default: "has_claude ? ['claude-code'] : []"
+    default: [claude-code]
 
 steps:
   - name: Create workspace folders
@@ -179,25 +216,34 @@ steps:
       paths: [./output, ./job_applications, ./knowledge_base]
 
   - name: Install Ego Lite
-    when: "os == 'darwin' && !has_egolite"
+    when:
+      os: darwin
+      not: [has_egolite]
     pkg:
       macos:
         dmg: "https://cdn.ego.app/ego-lite.dmg"
         app_name: "ego lite.app"
 
   - name: Install Herdr
-    when: "os == 'darwin' && !has_herdr"
+    when:
+      os: darwin
+      not: [has_herdr]
     pkg:
       macos: { cask: herdr-app }
 
   - name: Install Claude Code
-    when: "'claude-code' in agents && !has_claude"
+    when:
+      selected:
+        agents: claude-code
+      not: [has_claude]
     pkg:
       macos: { brew: claude-code }
       linux: { npm: "@anthropic-ai/claude-code" }
 
   - name: Log in to Codex in Pi
-    when: "'codex' in agents"
+    when:
+      selected:
+        agents: codex
     run:
       message: "Complete Codex login in Pi, then return here."
       interactive: true
@@ -209,10 +255,22 @@ steps:
       source: ./skills
       mode: symlink
       targets:
-        - when: "'claude-code' in agents || has_claude"
+        - when:
+            selected:
+              agents: claude-code
           path: ~/.claude/skills
-        - when: "'antigravity' in agents || 'codex' in agents || has_pi"
+        - when:
+            selected:
+              agents: [antigravity, codex]
           path: ~/.agents/skills
+
+  - name: Verify workspace with Pi
+    when:
+      any: [has_pi, has_claude]
+    agent:
+      harness: pi
+      cwd: .
+      prompt_file: ./prompts/verify.md
 ```
 
 ### 4.2 Pure Skills Repository
@@ -232,9 +290,13 @@ steps:
     link:
       source: ./skills
       targets:
-        - when: "'claude-code' in targets"
+        - when:
+            selected:
+              targets: claude-code
           path: ~/.claude/skills
-        - when: "'codex' in targets"
+        - when:
+            selected:
+              targets: codex
           path: ~/.agents/skills
 ```
 
@@ -254,7 +316,8 @@ steps:
       paths: [./.local/cache, ./logs]
 
   - name: Install uv
-    when: "!has_uv"
+    when:
+      not: [has_uv]
     pkg:
       macos: { brew: uv }
       linux: { brew: uv }
@@ -265,7 +328,8 @@ steps:
       cmd: "uv sync"
 
   - name: Install Node dependencies
-    when: "has_node"
+    when:
+      all: [has_node]
     run:
       check: "test -d node_modules"
       cmd: "npm ci"
@@ -299,13 +363,21 @@ steps:
    ```
    Error: `decode manifest YAML: yaml: unmarshal errors: line 7: field dmg not found in type manifest.LinuxPkg`
 
-4. **Undefined variable in `when`:**
+4. **Undefined fact in `when`:**
    ```yaml
    version: 1
    name: bad4
    steps:
      - name: d
-       when: "missing_var == true"
+       when:
+         all: [missing_var]
        dir: { paths: [./x] }
    ```
-   Error: `steps[0].when: invalid boolean expression "missing_var == true": unknown name missing_var`
+   Error: `steps[0].when.all[0]: unknown or non-boolean fact "missing_var"`
+
+5. **String `when` (rejected):**
+   Using a string value for `when` instead of a structured mapping fails YAML decoding (`cannot unmarshal !!str into manifest.When`).
+
+6. **Invalid `agent` configuration:**
+   - Unsupported `harness` (must be `claude`, `pi`, `codex`, or `agy`).
+   - Setting both `prompt` and `prompt_file`, or setting neither.

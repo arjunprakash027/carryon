@@ -20,8 +20,8 @@ When run in a repository containing `carryon.yml` (or `carryon.yaml`), `carryon`
 
 1. **Detect** — evaluates `detect:` rules and built-in facts (`os`, `arch`).
 2. **Prompt** — loads saved answers from `.carryon.state` (gitignored), asks any missing `prompts:` interactively (or reads `--answers <file.json>` in non-interactive/CI mode), and persists choices.
-3. **Evaluate** — walks `steps:` in order; evaluates each step's `when:` expression against `facts + answers`.
-4. **Execute (`check -> apply -> verify`)** — skips already-satisfied steps, applies only missing steps, and re-checks after apply. Fails loudly on the first error.
+3. **Evaluate** — walks `steps:` in order; evaluates each step's structured `when:` condition against `os`, `detect` facts, and prompt answers.
+4. **Execute (`check -> apply -> verify`)** — skips already-satisfied steps, applies only missing steps, and re-checks after apply (except `agent`, which launches a background Herdr session directly). Fails loudly on the first error.
 
 ---
 
@@ -42,12 +42,12 @@ prompts:
   # - id, type, message, options, default, when
 
 steps:
-  # - name, when, and EXACTLY ONE of: dir | link | pkg | run | git
+  # - name, when, and EXACTLY ONE of: dir | link | pkg | run | git | agent
 ```
 
-### Built-in facts (always available in `when:` and `default:`)
-- `os`: `"darwin"` (macOS), `"linux"` (Linux / WSL), or `"windows"`
-- `arch`: `"arm64"` or `"amd64"`
+### Built-in facts
+- `os`: `"darwin"` (macOS), `"linux"` (Linux / WSL), or `"windows"` — matched via `when: { os: ... }`
+- `arch`: `"arm64"` or `"amd64"` (reserved built-in name)
 
 ---
 
@@ -68,18 +68,18 @@ Each key must be a valid identifier (`[a-zA-Z_][a-zA-Z0-9_]*`), cannot collide w
 
 | Field | Required | Semantics |
 |---|---|---|
-| `id` | yes | Identifier stored in `.carryon.state` and exposed to `when:` expressions |
+| `id` | yes | Identifier stored in `.carryon.state` and referenced by `when:` conditions |
 | `type` | yes | `select`, `multiselect`, `confirm`, or `input` |
 | `message` | yes | Prompt text shown to the user |
 | `options` | `select`/`multiselect` only | Non-empty list of unique strings (forbidden on `confirm`/`input`) |
-| `when` | no | Boolean expression controlling whether the prompt is asked |
-| `default` | no | Expression evaluated against `detect` + earlier prompts (e.g. `"has_claude ? ['claude-code'] : []"`) |
+| `when` | no | Structured `when:` condition controlling whether the prompt is asked |
+| `default` | no | Plain YAML value matching the prompt type: `string` (`select`/`input`), `[]string` (`multiselect`), or `bool` (`confirm`). No expression strings. |
 
 ---
 
-## 5. `steps:` — The 5 Primitives
+## 5. `steps:` — The 6 Primitives
 
-Every step requires `name` and **exactly one** primitive (`dir`, `link`, `pkg`, `run`, or `git`), plus optional `when:`.
+Every step requires `name` and **exactly one** primitive (`dir`, `link`, `pkg`, `run`, `git`, or `agent`), plus optional structured `when:`.
 
 ### 5.1 `dir` — Ensure directories exist
 ```yaml
@@ -96,9 +96,13 @@ Relative paths resolve from the manifest directory; `~/` expands to `$HOME`.
     source: ./skills
     mode: symlink          # optional: "symlink" (default) or "copy"
     targets:
-      - when: "'claude-code' in agents || has_claude"
+      - when:
+          selected:
+            agents: claude-code
         path: ~/.claude/skills
-      - when: "'codex' in agents || has_pi"
+      - when:
+          selected:
+            agents: codex
         path: ~/.agents/skills
 ```
 - When `source` is a directory, `carryon` creates **one link per immediate child** inside `target.path` (unrelated user files/skills survive; `.DS_Store` and `._*` are automatically ignored).
@@ -116,7 +120,10 @@ Define at least one OS block (`macos`, `linux`, `windows`). Each OS block allows
 
 ```yaml
 - name: Install Claude Code
-  when: "'claude-code' in agents && !has_claude"
+  when:
+    selected:
+      agents: claude-code
+    not: [has_claude]
   pkg:
     macos: { brew: claude-code }
     linux: { npm: "@anthropic-ai/claude-code" }
@@ -138,7 +145,9 @@ Executes `sh -c` on macOS/Linux and `powershell -NoProfile -ExecutionPolicy Bypa
 
 ```yaml
 - name: Log in to Codex in Pi
-  when: "'codex' in agents"
+  when:
+    selected:
+      agents: codex
   run:
     message: "Complete Codex login in Pi, then return here."
     interactive: true
@@ -157,16 +166,41 @@ Executes `sh -c` on macOS/Linux and `powershell -NoProfile -ExecutionPolicy Bypa
 ```
 - If `path` is already a non-empty non-git directory or points to a different `origin`, `carryon` fails loudly.
 
+### 5.6 `agent` — Launch a Herdr-managed coding agent session
+Launches a background agent terminal via `hc run --bg --outlive-parent --json`. No `check` and no `wait`.
+
+| Field | Required | Semantics |
+|---|---|---|
+| `harness` | yes | One of `claude`, `pi`, `codex` (passes `--no-daemon`), or `agy` (passes `--prompt-interactive`) |
+| `prompt` | one of `prompt` / `prompt_file` | Inline prompt string (mutually exclusive with `prompt_file`) |
+| `prompt_file` | one of `prompt` / `prompt_file` | Path to prompt file (manifest-relative or `~/`); read and embedded on launch (mutually exclusive with `prompt`) |
+| `model` | no | Optional model identifier (`--model <model>`) |
+| `cwd` | no | Working directory (manifest-relative or `~/`, defaults to manifest directory) |
+
+```yaml
+- name: Verify setup with Codex
+  agent:
+    harness: codex
+    model: gpt-5.3-codex
+    cwd: .
+    prompt_file: ./prompts/verify.md
+```
+- Requires `hc` and the configured `harness` binary to exist on `PATH`; fails loudly if either is missing.
+
 ---
 
-## 6. `when:` Expression Grammar
+## 6. Structured `when:` Grammar
 
-Evaluated with `expr-lang/expr`. Every referenced variable must exist in `os`, `arch`, `detect`, or `prompts` (checked statically by `carryon validate`).
+`when:` is a structured YAML object. String `when:` expressions are **rejected**. Multiple fields in one `when:` block are **ANDed** together, and at least one field must be set:
 
-- Boolean operators: `&&`, `||`, `!`
-- Comparisons: `==`, `!=`
-- Membership (for `multiselect` answers): `'claude-code' in agents`
-- Ternary (useful for `default:`): `has_claude ? ['claude-code'] : []`
+| Field | Value | Semantics |
+|---|---|---|
+| `os` | string or list of strings (`darwin`, `linux`, `windows`) | Current OS matches |
+| `all` | list of boolean facts (`detect` keys or `confirm` prompt IDs) | All are `true` |
+| `any` | list of boolean facts | At least one is `true` |
+| `one_of` | list of boolean facts | Exactly one is `true` (XOR) |
+| `not` | list of boolean facts | All are `false` |
+| `selected` | map of `prompt_id: value` | `confirm` -> `bool`; `select`/`multiselect`/`input` -> string or list of strings (matches if any listed value matches) |
 
 ---
 
@@ -186,7 +220,7 @@ prompts:
     type: multiselect
     message: "Which coding agents do you use?"
     options: [claude-code, codex]
-    default: "has_claude ? ['claude-code'] : []"
+    default: [claude-code]
 
 steps:
   - name: Create workspace folders
@@ -199,14 +233,18 @@ steps:
       path: ./templates
 
   - name: Install uv
-    when: "!has_uv"
+    when:
+      not: [has_uv]
     pkg:
       macos: { brew: uv }
       linux: { brew: uv }
       windows: { winget: astral-sh.uv }
 
   - name: Install Claude Code
-    when: "'claude-code' in agents && !has_claude"
+    when:
+      selected:
+        agents: claude-code
+      not: [has_claude]
     pkg:
       macos: { brew: claude-code }
       linux: { npm: "@anthropic-ai/claude-code" }
@@ -216,10 +254,22 @@ steps:
     link:
       source: ./skills
       targets:
-        - when: "'claude-code' in agents || has_claude"
+        - when:
+            selected:
+              agents: claude-code
           path: ~/.claude/skills
-        - when: "'codex' in agents || has_pi"
+        - when:
+            selected:
+              agents: codex
           path: ~/.agents/skills
+
+  - name: Launch onboarding agent
+    when:
+      any: [has_pi, has_claude]
+    agent:
+      harness: pi
+      cwd: .
+      prompt_file: ./prompts/onboard.md
 ```
 
 ---
@@ -229,10 +279,11 @@ steps:
 1. Setting more than one action on a single step (e.g. both `dir:` and `run:`).
 2. Combining `cmd:` with `macos:` / `linux:` / `windows:` on a `run:` step.
 3. Using a wrong OS adapter (e.g. `cask`/`dmg` under `linux:`, `apt` under `macos:`, `winget` under `linux:`).
-4. Referencing an undeclared variable in `when:` or `default:`.
+4. Using a string for `when:` (must be a structured object with `os`, `all`, `any`, `one_of`, `not`, or `selected`), or referencing an undeclared fact/prompt.
 5. Having both `carryon.yml` and `carryon.yaml` in the same directory.
-6. Putting `options:` on a `confirm` or `input` prompt.
+6. Putting `options:` on a `confirm` or `input` prompt, or using a mismatched YAML type for `default:`.
 7. Using `dmg:` without `app_name:`.
+8. Setting both `prompt` and `prompt_file` (or neither) on an `agent:` step, or using an unsupported `harness`.
 
 ---
 

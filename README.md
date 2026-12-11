@@ -5,7 +5,7 @@ A single-binary, declarative, idempotent setup runner that ships inside any repo
 Run `carryon` in a repo to:
 1. **Detect** what is already on the machine (CLIs on `PATH`, macOS/Linux GUI apps, paths, env vars).
 2. **Prompt** the user interactively when setup branches on personal choices (and persist those answers in `.carryon.state`).
-3. **Install and link only what is missing** using four primitives: `dir`, `link`, `pkg`, and `run`.
+3. **Install and link only what is missing** using six primitives: `dir`, `link`, `pkg`, `run`, `git`, and `agent` (Herdr-backed coding agent sessions).
 4. **Handle interactive handoffs** (such as CLI login flows) with pre/post verification, while failing fast in non-interactive runs (`--answers`).
 5. **Audit safely** without mutating the machine (`carryon check --json`) and validate manifests statically (`carryon validate`, `carryon schema`).
 
@@ -80,8 +80,13 @@ carryon version
 - `carryon --reconfigure [path]` — re-prompt and overwrite choices saved in `.carryon.state`.
 - `carryon --answers answers.json [path]` — non-interactive run for CI or agents; fails fast if an unverified `interactive: true` step is reached.
 - `carryon check [--json] [path]` — read-only audit of what is satisfied, missing, skipped, or unknown.
-- `carryon validate [path]` — statically validate YAML fields, OS/adapter rules, and `when`/`default` expressions without running commands.
+- `carryon validate [path]` — statically validate YAML fields, OS/adapter rules, structured `when:` conditions, prompt defaults, and `agent:` configs without running commands.
 - `carryon schema` — print the JSON Schema for `carryon.yml`.
+
+## Structured `when:` and `agent:` Primitive
+
+- **Structured `when:`** — conditions use a typed YAML mapping with `os`, `all`, `any`, `one_of`, `not`, and `selected` (multiple keys are ANDed; string `when:` expressions are rejected). Prompt `default:` values use plain YAML values.
+- **`agent:`** — launches a background Herdr session (`hc run --bg --outlive-parent`) for `claude`, `pi`, `codex` (passing `--no-daemon`), or `agy` (passing `--prompt-interactive`), with mutually exclusive `prompt` or `prompt_file` (read and embedded on launch), plus optional `model` and `cwd`. Verifies `hc` and the harness binary exist on `PATH` and fails loudly if missing.
 
 ## Example `carryon.yml`
 
@@ -100,7 +105,7 @@ prompts:
     type: multiselect
     message: "Which coding agents do you use?"
     options: [claude-code, antigravity, codex]
-    default: "has_claude ? ['claude-code'] : []"
+    default: [claude-code]
 
 steps:
   - name: Create workspace folders
@@ -108,25 +113,34 @@ steps:
       paths: [./output, ./job_applications, ./knowledge_base]
 
   - name: Install Ego Lite
-    when: "os == 'darwin' && !has_egolite"
+    when:
+      os: darwin
+      not: [has_egolite]
     pkg:
       macos:
         dmg: "https://cdn.ego.app/ego-lite.dmg"
         app_name: "ego lite.app"
 
   - name: Install Herdr
-    when: "os == 'darwin' && !has_herdr"
+    when:
+      os: darwin
+      not: [has_herdr]
     pkg:
       macos: { cask: herdr-app }
 
   - name: Install Claude Code
-    when: "'claude-code' in agents && !has_claude"
+    when:
+      selected:
+        agents: claude-code
+      not: [has_claude]
     pkg:
       macos: { brew: claude-code }
       linux: { npm: "@anthropic-ai/claude-code" }
 
   - name: Log in to Codex in Pi
-    when: "'codex' in agents"
+    when:
+      selected:
+        agents: codex
     run:
       message: "Complete Codex login in Pi, then return here."
       interactive: true
@@ -138,10 +152,22 @@ steps:
       source: ./skills
       mode: symlink
       targets:
-        - when: "'claude-code' in agents || has_claude"
+        - when:
+            selected:
+              agents: claude-code
           path: ~/.claude/skills
-        - when: "'antigravity' in agents || 'codex' in agents || has_pi"
+        - when:
+            selected:
+              agents: [antigravity, codex]
           path: ~/.agents/skills
+
+  - name: Verify workspace with Pi
+    when:
+      any: [has_pi, has_claude]
+    agent:
+      harness: pi
+      cwd: .
+      prompt_file: ./prompts/verify.md
 ```
 
-See [GRAMMAR.md](GRAMMAR.md) for the complete manifest specification.
+See [GRAMMAR.md](GRAMMAR.md) for the complete manifest specification and [AGENT_GUIDE.md](AGENT_GUIDE.md) for the coding-agent authoring guide.
