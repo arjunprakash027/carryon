@@ -1,0 +1,47 @@
+version: 1
+name: resume-curator
+
+detect:
+  has_claude:  { cmd: claude }
+  has_pi:      { cmd: pi }
+  has_herdr:   { app: Herdr }
+  has_egolite: { app: "ego lite" }
+
+prompts:
+  - id: agents
+    type: multiselect
+    message: "Which coding agents do you use?"
+    options: [claude-code, antigravity, codex]
+    default: "has_claude ? ['claude-code'] : []"
+
+steps:
+  - name: Create workspace folders
+    dir:
+      paths: [./output, ./job_applications, ./knowledge_base]
+
+  - name: Install Ego Lite
+    when: "os == 'darwin' && !has_egolite"
+    pkg:
+      macos:
+        dmg: "https://cdn.ego.app/ego-lite.dmg"
+        app_name: "ego lite.app"
+
+  - name: Install Herdr
+    when: "os == 'darwin' && !has_herdr"
+    pkg:
+      macos: { cask: herdr-app }
+
+  - name: Install Claude Code
+    when: "'claude-code' in agents && !has_claude"
+    pkg:
+      macos: { brew: claude-code }
+
+  - name: Link repo skills
+    link:
+      source: ./skills
+      mode: symlink
+      targets:
+        - when: "'claude-code' in agents || has_claude"
+          path: ~/.claude/skills
+        - when: "'antigravity' in agents || 'codex' in agents || has_pi"
+          path: ~/.agents/skills
