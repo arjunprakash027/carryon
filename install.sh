@@ -45,8 +45,16 @@ verify_sha256() {
   fi
 }
 
+TMP_DIR=""
+cleanup() {
+  if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+
 main() {
-  local os arch tag base_url archive checksums tmp_dir expected_sha
+  local os arch tag base_url archive checksums expected_sha
   os="$(detect_os)"
   arch="$(detect_arch)"
 
@@ -68,22 +76,21 @@ main() {
   checksums="checksums.txt"
   base_url="https://github.com/${REPO}/releases/download/${tag}"
 
-  tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' EXIT
+  TMP_DIR="$(mktemp -d)"
 
-  curl -fsSL "${base_url}/${archive}" -o "${tmp_dir}/${archive}"
-  curl -fsSL "${base_url}/${checksums}" -o "${tmp_dir}/${checksums}"
+  curl -fsSL "${base_url}/${archive}" -o "${TMP_DIR}/${archive}"
+  curl -fsSL "${base_url}/${checksums}" -o "${TMP_DIR}/${checksums}"
 
-  expected_sha="$(awk -v name="$archive" '$2 == name {print $1}' "${tmp_dir}/${checksums}")"
+  expected_sha="$(awk -v name="$archive" '$2 == name {print $1}' "${TMP_DIR}/${checksums}")"
   if [ -z "$expected_sha" ]; then
     echo "carryon install: checksum entry for ${archive} not found in ${checksums}" >&2
     exit 1
   fi
-  verify_sha256 "${tmp_dir}/${archive}" "$expected_sha"
+  verify_sha256 "${TMP_DIR}/${archive}" "$expected_sha"
 
-  tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir"
+  tar -xzf "${TMP_DIR}/${archive}" -C "$TMP_DIR"
   mkdir -p "$INSTALL_DIR"
-  install -m 0755 "${tmp_dir}/carryon" "${INSTALL_DIR}/carryon"
+  install -m 0755 "${TMP_DIR}/carryon" "${INSTALL_DIR}/carryon"
 
   echo "Installed carryon ${tag} to ${INSTALL_DIR}/carryon"
   case ":$PATH:" in
