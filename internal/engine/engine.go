@@ -309,8 +309,8 @@ func Apply(ctx context.Context, m *manifest.Manifest, manifestDir string, opts O
 			return report, fmt.Errorf("step %q: %w", step.Name, err)
 		}
 
-		// Verify after apply (skip re-check only for run steps without a check command).
-		if step.Run == nil || step.Run.Check != "" {
+		// Verify after apply (skip re-check for run steps without a check command and agent steps).
+		if (step.Run == nil || step.Run.Check != "") && step.Agent == nil {
 			vRes, vErr := checkStep(ctx, &step, env, nil, sctx)
 			if vErr != nil {
 				sr.Status = steps.StatusFailed
@@ -380,6 +380,8 @@ func checkStep(ctx context.Context, step *manifest.Step, env map[string]any, una
 		return steps.CheckRun(ctx, step.Run, sctx)
 	case step.Git != nil:
 		return steps.CheckGit(ctx, step.Git, sctx)
+	case step.Agent != nil:
+		return steps.CheckAgent(step.Agent, sctx)
 	default:
 		return steps.CheckResult{Status: steps.StatusFailed}, fmt.Errorf("step %q has no action", step.Name)
 	}
@@ -401,6 +403,8 @@ func applyStep(ctx context.Context, step *manifest.Step, env map[string]any, sct
 		return steps.ApplyRun(ctx, step.Name, step.Run, sctx)
 	case step.Git != nil:
 		return steps.ApplyGit(ctx, step.Git, sctx)
+	case step.Agent != nil:
+		return steps.ApplyAgent(ctx, step.Name, step.Agent, sctx)
 	default:
 		return fmt.Errorf("step %q has no action", step.Name)
 	}
@@ -452,6 +456,10 @@ func stepType(s *manifest.Step) string {
 		return "pkg"
 	case s.Run != nil:
 		return "run"
+	case s.Git != nil:
+		return "git"
+	case s.Agent != nil:
+		return "agent"
 	default:
 		return "unknown"
 	}

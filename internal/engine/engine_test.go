@@ -3,6 +3,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -268,5 +270,91 @@ func TestApplyInteractiveFailFastAndSkipWhenVerified(t *testing.T) {
 	}
 	if rep.Applied != 0 || rep.Steps[0].Status != steps.StatusSatisfied {
 		t.Fatalf("expected satisfied no-op, got %+v", rep)
+	}
+}
+
+type stubAgentRunner struct {
+	lookPaths map[string]bool
+	calls     int
+}
+
+func (s *stubAgentRunner) Run(_ context.Context, _ string, _ string, _ ...string) (string, string, error) {
+	s.calls++
+	return `{"address":"t9z0"}`, "", nil
+}
+
+func (s *stubAgentRunner) RunShell(_ context.Context, _ string, _ string) (string, string, error) {
+	return "", "", nil
+}
+
+func (s *stubAgentRunner) RunInteractive(_ context.Context, _ string, _ string, _ io.Reader, _, _ io.Writer) error {
+	return nil
+}
+
+func (s *stubAgentRunner) LookPath(file string) (string, error) {
+	if !s.lookPaths[file] {
+		return "", errors.New("not found")
+	}
+	return "/usr/bin/" + file, nil
+}
+
+func TestApplyAndCheckAgentStep(t *testing.T) {
+	tmp := t.TempDir()
+	m := &manifest.Manifest{
+		Version: 1,
+		Name:    "agent-engine",
+		Steps: []manifest.Step{
+			{
+				Name: "Launch Pi",
+				Agent: &manifest.AgentStep{
+					Harness: "pi",
+					Prompt:  "Verify workspace",
+				},
+			},
+		},
+	}
+
+	runner := &stubAgentRunner{lookPaths: map[string]bool{"hc": true, "pi": true}}
+	var stdout bytes.Buffer
+
+	chk, err := Check(context.Background(), m, tmp, Options{
+		OS:      "darwin",
+		Arch:    "arm64",
+		HomeDir: tmp,
+		Runner:  runner,
+	})
+	if err != nil {
+		t.Fatalf("Check failed: %v", err)
+	}
+	if chk.Steps[0].Type != "agent" || chk.Steps[0].Status != steps.StatusMissing {
+		t.Fatalf("unexpected check step: %+v", chk.Steps[0])
+	}
+
+	rep, err := Apply(context.Background(), m, tmp, Options{
+		OS:      "darwin",
+		Arch:    "arm64",
+		HomeDir: tmp,
+		Runner:  runner,
+		Stdout:  &stdout,
+	})
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if rep.Applied != 1 || rep.Steps[0].Status != steps.StatusApplied || runner.calls != 1 {
+		t.Fatalf("unexpected apply report=%+v calls=%d", rep, runner.calls)
+	}
+	if !strings.Contains(stdout.String(), "hc attach t9z0") {
+		t.Fatalf("expected watch hint in stdout, got %q", stdout.String())
+	}
+
+	// Missing hc fails loudly in Apply.
+	missingRunner := &stubAgentRunner{lookPaths: map[string]bool{"pi": true}}
+	if _, err := Apply(context.Background(), m, tmp, Options{
+		OS:      "darwin",
+		Arch:    "arm64",
+		HomeDir: tmp,
+		Runner:  missingRunner,
+	}); err == nil || !strings.Contains(err.Error(), "hc") {
+		t.Fatalf("expected missing hc error, got %v", err)
 	}
 }

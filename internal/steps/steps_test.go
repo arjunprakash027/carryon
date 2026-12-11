@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -376,5 +378,119 @@ func TestLinkSkipsAppleMetadata(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dst, "._real-skill")); !os.IsNotExist(err) {
 		t.Fatalf("expected ._real-skill skipped")
+	}
+}
+
+func TestAgentCheckAndApply(t *testing.T) {
+	tmp := t.TempDir()
+	promptFile := filepath.Join(tmp, "verify.md")
+	if err := os.WriteFile(promptFile, []byte("Reply OK\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing hc fails CheckAgent and ApplyAgent.
+	missingHC := &fakeRunner{lookPaths: map[string]bool{"pi": true}}
+	res, err := CheckAgent(&manifest.AgentStep{Harness: "pi", Prompt: "hi"}, Context{ManifestDir: tmp, Runner: missingHC})
+	if err != nil || res.Status != StatusFailed || !strings.Contains(res.Reason, "hc") {
+		t.Fatalf("expected failed check for missing hc, got (%+v, %v)", res, err)
+	}
+	if err := ApplyAgent(context.Background(), "Launch Pi", &manifest.AgentStep{Harness: "pi", Prompt: "hi"}, Context{ManifestDir: tmp, Runner: missingHC}); err == nil || !strings.Contains(err.Error(), "hc") {
+		t.Fatalf("expected missing hc error, got %v", err)
+	}
+
+	// Missing harness binary fails CheckAgent and ApplyAgent.
+	missingHarness := &fakeRunner{lookPaths: map[string]bool{"hc": true}}
+	res, err = CheckAgent(&manifest.AgentStep{Harness: "codex", Prompt: "hi"}, Context{ManifestDir: tmp, Runner: missingHarness})
+	if err != nil || res.Status != StatusFailed || !strings.Contains(res.Reason, "codex") {
+		t.Fatalf("expected failed check for missing harness, got (%+v, %v)", res, err)
+	}
+	if err := ApplyAgent(context.Background(), "Launch Codex", &manifest.AgentStep{Harness: "codex", Prompt: "hi"}, Context{ManifestDir: tmp, Runner: missingHarness}); err == nil || !strings.Contains(err.Error(), "codex") {
+		t.Fatalf("expected missing harness error, got %v", err)
+	}
+
+	// Happy path: codex with prompt_file and model passes --no-daemon and --model, embeds file text, prints watch address.
+	var gotName string
+	var gotArgs []string
+	var stdout bytes.Buffer
+	fr := &fakeRunner{
+		lookPaths: map[string]bool{"hc": true, "codex": true},
+		runFunc: func(name string, args ...string) (string, string, error) {
+			gotName = name
+			gotArgs = append([]string(nil), args...)
+			return `{"address":"t2z1","name":"carryon-verify-codex"}`, "", nil
+		},
+	}
+	t.Setenv("HERDR_SPACE", "")
+	sctx := Context{ManifestDir: tmp, HomeDir: tmp, Runner: fr, Stdout: &stdout}
+	step := &manifest.AgentStep{
+		Harness:    "codex",
+		Model:      "gpt-5.3-codex",
+		Cwd:        ".",
+		PromptFile: "./verify.md",
+	}
+	res, err = CheckAgent(step, sctx)
+	if err != nil || res.Status != StatusMissing {
+		t.Fatalf("expected missing check when binaries exist, got (%+v, %v)", res, err)
+	}
+	if err := ApplyAgent(context.Background(), "Verify Codex!", step, sctx); err != nil {
+		t.Fatalf("ApplyAgent failed: %v", err)
+	}
+	if gotName != "hc" {
+		t.Fatalf("runner binary = %q, want hc", gotName)
+	}
+	wantSuffix := []string{"--", "codex", "--no-daemon", "--model", "gpt-5.3-codex", "Reply OK"}
+	if len(gotArgs) < len(wantSuffix) || !slices.Equal(gotArgs[len(gotArgs)-len(wantSuffix):], wantSuffix) {
+		t.Fatalf("hc args = %v, want suffix %v", gotArgs, wantSuffix)
+	}
+	if !strings.Contains(stdout.String(), "hc attach t2z1") {
+		t.Fatalf("stdout = %q, want watch hint with t2z1", stdout.String())
+	}
+
+	// Missing prompt_file fails loudly.
+	if err := ApplyAgent(context.Background(), "Missing File", &manifest.AgentStep{
+		Harness:    "codex",
+		PromptFile: "./does-not-exist.md",
+	}, sctx); err == nil || !strings.Contains(err.Error(), "prompt_file") {
+		t.Fatalf("expected missing prompt_file error, got %v", err)
+	}
+
+	// hc execution failure surfaces stderr.
+	failRunner := &fakeRunner{
+		lookPaths: map[string]bool{"hc": true, "agy": true},
+		runFunc: func(name string, args ...string) (string, string, error) {
+			return "", "daemon unreachable", errors.New("exit status 1")
+		},
+	}
+	if err := ApplyAgent(context.Background(), "Agy", &manifest.AgentStep{
+		Harness: "agy",
+		Prompt:  "Inspect workspace",
+	}, Context{ManifestDir: tmp, HomeDir: tmp, Runner: failRunner}); err == nil || !strings.Contains(err.Error(), "daemon unreachable") {
+		t.Fatalf("expected hc stderr in error, got %v", err)
+	}
+}
+
+func TestAgentHarnessArgsAndTerminalName(t *testing.T) {
+	agyArgs, err := buildHarnessArgs("agy", "gemini-2.5", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(agyArgs, []string{"agy", "--model", "gemini-2.5", "--prompt-interactive", "hello"}) {
+		t.Fatalf("agy args = %v", agyArgs)
+	}
+
+	claudeArgs, err := buildHarnessArgs("claude", "", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(claudeArgs, []string{"claude", "hello"}) {
+		t.Fatalf("claude args = %v", claudeArgs)
+	}
+
+	name := agentTerminalName("Launch Pi via Herdr (prompt_file) with a very long step name")
+	if !strings.HasPrefix(name, "carryon-") || len(name) > 32 || strings.HasSuffix(name, "-") {
+		t.Fatalf("invalid terminal name %q (len=%d)", name, len(name))
+	}
+	if got := agentTerminalName("!!!"); got != "carryon-agent" {
+		t.Fatalf("empty slug fallback = %q, want carryon-agent", got)
 	}
 }

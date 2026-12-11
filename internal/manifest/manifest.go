@@ -54,13 +54,23 @@ type Prompt struct {
 
 // Step defines one idempotent setup action.
 type Step struct {
-	Name string    `yaml:"name" json:"name" jsonschema:"required,minLength=1"`
-	When *When     `yaml:"when,omitempty" json:"when,omitempty"`
-	Dir  *DirStep  `yaml:"dir,omitempty" json:"dir,omitempty"`
-	Link *LinkStep `yaml:"link,omitempty" json:"link,omitempty"`
-	Pkg  *PkgStep  `yaml:"pkg,omitempty" json:"pkg,omitempty"`
-	Run  *RunStep  `yaml:"run,omitempty" json:"run,omitempty"`
-	Git  *GitStep  `yaml:"git,omitempty" json:"git,omitempty"`
+	Name  string     `yaml:"name" json:"name" jsonschema:"required,minLength=1"`
+	When  *When      `yaml:"when,omitempty" json:"when,omitempty"`
+	Dir   *DirStep   `yaml:"dir,omitempty" json:"dir,omitempty"`
+	Link  *LinkStep  `yaml:"link,omitempty" json:"link,omitempty"`
+	Pkg   *PkgStep   `yaml:"pkg,omitempty" json:"pkg,omitempty"`
+	Run   *RunStep   `yaml:"run,omitempty" json:"run,omitempty"`
+	Git   *GitStep   `yaml:"git,omitempty" json:"git,omitempty"`
+	Agent *AgentStep `yaml:"agent,omitempty" json:"agent,omitempty"`
+}
+
+// AgentStep launches a Herdr-managed coding agent session.
+type AgentStep struct {
+	Harness    string `yaml:"harness" json:"harness" jsonschema:"required,enum=claude,enum=pi,enum=codex,enum=agy"`
+	Model      string `yaml:"model,omitempty" json:"model,omitempty"`
+	Cwd        string `yaml:"cwd,omitempty" json:"cwd,omitempty"`
+	Prompt     string `yaml:"prompt,omitempty" json:"prompt,omitempty"`
+	PromptFile string `yaml:"prompt_file,omitempty" json:"prompt_file,omitempty"`
 }
 
 // GitStep clones (and optionally fast-forward updates) a Git / GitHub repository.
@@ -344,8 +354,11 @@ func Validate(m *Manifest) error {
 		if s.Git != nil {
 			actionCount++
 		}
+		if s.Agent != nil {
+			actionCount++
+		}
 		if actionCount != 1 {
-			errs = append(errs, fmt.Errorf("%s: exactly one of dir, link, pkg, run, or git must be set (got %d)", prefix, actionCount))
+			errs = append(errs, fmt.Errorf("%s: exactly one of dir, link, pkg, run, git, or agent must be set (got %d)", prefix, actionCount))
 			continue
 		}
 
@@ -363,6 +376,9 @@ func Validate(m *Manifest) error {
 		}
 		if s.Git != nil {
 			errs = append(errs, validateGit(prefix+".git", s.Git)...)
+		}
+		if s.Agent != nil {
+			errs = append(errs, validateAgent(prefix+".agent", s.Agent)...)
 		}
 	}
 
@@ -510,6 +526,27 @@ func validateGit(prefix string, g *GitStep) []error {
 	}
 	if strings.TrimSpace(g.Path) == "" {
 		errs = append(errs, fmt.Errorf("%s.path: required", prefix))
+	}
+	return errs
+}
+
+var allowedAgentHarnesses = []string{"claude", "pi", "codex", "agy"}
+
+func validateAgent(prefix string, a *AgentStep) []error {
+	var errs []error
+	if strings.TrimSpace(a.Harness) == "" {
+		errs = append(errs, fmt.Errorf("%s.harness: required", prefix))
+	} else if !slices.Contains(allowedAgentHarnesses, a.Harness) {
+		errs = append(errs, fmt.Errorf("%s.harness: unsupported harness %q (allowed: %s)", prefix, a.Harness, strings.Join(allowedAgentHarnesses, ", ")))
+	}
+
+	hasPrompt := strings.TrimSpace(a.Prompt) != ""
+	hasPromptFile := strings.TrimSpace(a.PromptFile) != ""
+	switch {
+	case hasPrompt && hasPromptFile:
+		errs = append(errs, fmt.Errorf("%s: prompt and prompt_file are mutually exclusive", prefix))
+	case !hasPrompt && !hasPromptFile:
+		errs = append(errs, fmt.Errorf("%s: exactly one of prompt or prompt_file must be set", prefix))
 	}
 	return errs
 }

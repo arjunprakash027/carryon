@@ -219,6 +219,34 @@ func TestParse_InvalidManifests(t *testing.T) {
 			name: "detect_two_probes",
 			yaml: "version: 1\nname: bad\ndetect:\n  x: { cmd: sh, env: PATH }\nsteps:\n  - name: d\n    dir: { paths: [./x] }\n",
 		},
+		{
+			name:    "agent_invalid_harness",
+			yaml:    "version: 1\nname: bad\nsteps:\n  - name: a\n    agent:\n      harness: cursor\n      prompt: hi\n",
+			wantErr: "unsupported harness",
+		},
+		{
+			name:    "agent_missing_harness",
+			yaml:    "version: 1\nname: bad\nsteps:\n  - name: a\n    agent:\n      prompt: hi\n",
+			wantErr: "harness: required",
+		},
+		{
+			name:    "agent_both_prompt_and_prompt_file",
+			yaml:    "version: 1\nname: bad\nsteps:\n  - name: a\n    agent:\n      harness: claude\n      prompt: hi\n      prompt_file: ./p.md\n",
+			wantErr: "mutually exclusive",
+		},
+		{
+			name:    "agent_neither_prompt_nor_prompt_file",
+			yaml:    "version: 1\nname: bad\nsteps:\n  - name: a\n    agent:\n      harness: pi\n",
+			wantErr: "exactly one of prompt or prompt_file",
+		},
+		{
+			name: "agent_rejects_unknown_check_field",
+			yaml: "version: 1\nname: bad\nsteps:\n  - name: a\n    agent:\n      harness: pi\n      prompt: hi\n      check: true\n",
+		},
+		{
+			name: "agent_rejects_unknown_wait_field",
+			yaml: "version: 1\nname: bad\nsteps:\n  - name: a\n    agent:\n      harness: pi\n      prompt: hi\n      wait: true\n",
+		},
 	}
 
 	for _, tc := range cases {
@@ -231,6 +259,42 @@ func TestParse_InvalidManifests(t *testing.T) {
 				t.Errorf("Parse(%s) error = %q, want substring %q", tc.name, err.Error(), tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestParse_ValidAgentSteps(t *testing.T) {
+	yml := `
+version: 1
+name: agent-demo
+steps:
+  - name: Claude inline
+    agent:
+      harness: claude
+      cwd: .
+      prompt: "Verify setup"
+  - name: Codex file
+    agent:
+      harness: codex
+      model: gpt-5.3-codex
+      prompt_file: ./prompt.md
+  - name: Pi inline
+    agent:
+      harness: pi
+      prompt: "Hello"
+  - name: Agy inline
+    agent:
+      harness: agy
+      prompt: "Hello"
+`
+	m, err := Parse([]byte(yml))
+	if err != nil {
+		t.Fatalf("Parse valid agent manifest failed: %v", err)
+	}
+	if len(m.Steps) != 4 {
+		t.Fatalf("len(Steps) = %d, want 4", len(m.Steps))
+	}
+	if m.Steps[1].Agent == nil || m.Steps[1].Agent.Harness != "codex" || m.Steps[1].Agent.PromptFile != "./prompt.md" || m.Steps[1].Agent.Model != "gpt-5.3-codex" {
+		t.Errorf("unexpected codex agent step: %+v", m.Steps[1].Agent)
 	}
 }
 
@@ -253,6 +317,12 @@ func TestJSONSchema(t *testing.T) {
 	for _, field := range []string{"version", "name", "detect", "prompts", "steps"} {
 		if _, exists := props[field]; !exists {
 			t.Errorf("JSONSchema properties missing %q", field)
+		}
+	}
+	rawStr := string(raw)
+	for _, key := range []string{"agent", "prompt_file", "harness", "one_of", "all", "any", "not"} {
+		if !strings.Contains(rawStr, `"`+key+`"`) {
+			t.Errorf("JSONSchema missing key %q", key)
 		}
 	}
 }
