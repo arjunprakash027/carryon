@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,7 +37,7 @@ func resolvePkgAdapter(step *manifest.PkgStep, osName string) (*pkgAdapter, bool
 		case m.Cask != "":
 			return &pkgAdapter{kind: "cask", name: m.Cask, version: m.Version}, true
 		case m.DMG != "":
-			return &pkgAdapter{kind: "dmg", name: m.DMG, appName: m.AppName, sha256: m.SHA256}, true
+			return &pkgAdapter{kind: "dmg", name: m.DMG, appName: m.AppName, sha256: m.SHA256, version: m.Version}, true
 		case m.NPM != "":
 			return &pkgAdapter{kind: "npm", name: m.NPM, version: m.Version}, true
 		case m.UV != "":
@@ -91,6 +92,9 @@ func CheckPkg(ctx context.Context, step *manifest.PkgStep, sctx Context) (CheckR
 	}
 
 	if adapter.kind == "dmg" {
+		if adapter.version != "" {
+			return checkPkgVersionUnsupported(adapter)
+		}
 		if detect.AppExists(adapter.appName, detect.Options{
 			OS:      sctx.OS,
 			Arch:    sctx.Arch,
@@ -111,6 +115,10 @@ func CheckPkg(ctx context.Context, step *manifest.PkgStep, sctx Context) (CheckR
 		}, nil
 	}
 
+	if adapter.version != "" {
+		return checkPkgVersion(ctx, runner, sctx.ManifestDir, adapter)
+	}
+
 	installed, err := isPkgInstalled(ctx, runner, sctx.ManifestDir, adapter)
 	if err != nil {
 		return CheckResult{Status: StatusMissing, Reason: err.Error()}, nil
@@ -124,6 +132,187 @@ func CheckPkg(ctx context.Context, step *manifest.PkgStep, sctx Context) (CheckR
 	}, nil
 }
 
+// versionCompareSupported reports whether carryon can reliably read the
+// installed version of this adapter kind to verify a version pin.
+// Adapters that cannot support reliable comparison (cask: brew installs the
+// latest cask and ignores versions; winget: list output is a table that is
+// not reliably parseable) must fail clearly instead of guessing.
+func versionCompareSupported(kind string) bool {
+	switch kind {
+	case "brew", "apt", "npm", "uv", "mise":
+		return true
+	default:
+		return false
+	}
+}
+
+// checkPkgVersionUnsupported fails clearly for a version pin on an adapter
+// that cannot verify versions (cask, winget, dmg), rather than reporting the
+// package satisfied without checking the pin.
+func checkPkgVersionUnsupported(a *pkgAdapter) (CheckResult, error) {
+	msg := fmt.Sprintf("version pin %q is not supported for the %q adapter: carryon cannot reliably verify the installed version; remove the version pin or switch to an adapter with version support",
+		a.version, a.kind)
+	return CheckResult{Status: StatusFailed, Reason: msg}, fmt.Errorf("%s", msg)
+}
+
+// checkPkgVersion verifies a version-pinned package (audit finding C-1):
+// satisfied only when the installed version matches the pin, conflict when a
+// different version is installed (the existing install is left untouched),
+// missing when nothing is installed. Adapters without reliable version
+// support fail clearly rather than guessing.
+func checkPkgVersion(ctx context.Context, runner CommandRunner, dir string, a *pkgAdapter) (CheckResult, error) {
+	if !versionCompareSupported(a.kind) {
+		return checkPkgVersionUnsupported(a)
+	}
+
+	installedVer, installed, err := installedPkgVersion(ctx, runner, dir, a)
+	if err != nil {
+		msg := fmt.Sprintf("failed to determine installed version of %s package %s: %v", a.kind, a.name, err)
+		return CheckResult{Status: StatusFailed, Reason: msg}, fmt.Errorf("%s", msg)
+	}
+
+	switch {
+	case !installed:
+		return CheckResult{
+			Status: StatusMissing,
+			Reason: fmt.Sprintf("%s package %s (version %s) not installed", a.kind, a.name, a.version),
+		}, nil
+	case pkgVersionMatches(a.kind, installedVer, a.version):
+		return CheckResult{
+			Status: StatusSatisfied,
+			Reason: fmt.Sprintf("%s package %s version %s installed (matches pin %s)", a.kind, a.name, installedVer, a.version),
+		}, nil
+	default:
+		return CheckResult{
+			Status: StatusConflict,
+			Reason: fmt.Sprintf("%s package %s installed at version %s, but version %s is pinned; existing install left untouched",
+				a.kind, a.name, installedVer, a.version),
+		}, nil
+	}
+}
+
+// installedPkgVersion returns the installed version of a package and whether
+// any version is installed. Only adapters with reliable version reporting may
+// be passed here (see versionCompareSupported). The adapter's pin is passed so
+// adapters that can list multiple installed versions prefer an exact match.
+func installedPkgVersion(ctx context.Context, runner CommandRunner, dir string, a *pkgAdapter) (string, bool, error) {
+	switch a.kind {
+	case "brew":
+		stdout, _, err := runner.Run(ctx, dir, "brew", "list", "--formula", "--versions")
+		if err != nil {
+			return "", false, fmt.Errorf("brew list --versions failed: %w", err)
+		}
+		return matchInstalledVersion(stdout, a, func(fields []string) bool {
+			return fields[0] == a.name || strings.HasPrefix(fields[0], a.name+"@")
+		})
+	case "apt":
+		stdout, _, err := runner.Run(ctx, dir, "dpkg-query", "-W", "-f=${Version}", a.name)
+		if err != nil {
+			// dpkg-query exits non-zero when the package is unknown to dpkg.
+			return "", false, nil
+		}
+		v := strings.TrimSpace(stdout)
+		if v == "" {
+			return "", false, nil
+		}
+		return normalizeVersion(v), true, nil
+	case "npm":
+		stdout, _, err := runner.Run(ctx, dir, "npm", "ls", "-g", "--depth=0", "--json")
+		// npm ls exits non-zero when the package is missing but still emits
+		// valid JSON, so parse the output first and only trust err when the
+		// output is unusable.
+		var out struct {
+			Dependencies map[string]struct {
+				Version string `json:"version"`
+			} `json:"dependencies"`
+		}
+		jerr := json.Unmarshal([]byte(stdout), &out)
+		if jerr == nil {
+			dep, ok := out.Dependencies[a.name]
+			if !ok || dep.Version == "" {
+				return "", false, nil
+			}
+			return normalizeVersion(dep.Version), true, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("npm ls -g failed: %w", err)
+		}
+		return "", false, fmt.Errorf("npm ls -g --json output could not be parsed: %w", jerr)
+	case "uv":
+		stdout, _, err := runner.Run(ctx, dir, "uv", "tool", "list")
+		if err != nil {
+			return "", false, nil
+		}
+		return matchInstalledVersion(stdout, a, func(fields []string) bool {
+			return strings.EqualFold(fields[0], a.name)
+		})
+	case "mise":
+		stdout, _, err := runner.Run(ctx, dir, "mise", "ls", a.name)
+		if err != nil {
+			return "", false, nil
+		}
+		return matchInstalledVersion(stdout, a, func(fields []string) bool {
+			return fields[0] == a.name
+		})
+	default:
+		return "", false, fmt.Errorf("no version comparison support for %q adapter", a.kind)
+	}
+}
+
+// matchInstalledVersion scans manager listing output for lines whose first
+// field matches the predicate, treating the second field as the version.
+// An exact match against the pin wins; otherwise the first seen version is
+// reported so the caller can surface the conflict.
+func matchInstalledVersion(stdout string, a *pkgAdapter, matches func(fields []string) bool) (string, bool, error) {
+	var seen string
+	for _, line := range strings.Split(stdout, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || !matches(fields) {
+			continue
+		}
+		v := normalizeVersion(fields[1])
+		if v == normalizeVersion(a.version) {
+			return v, true, nil
+		}
+		if seen == "" {
+			seen = v
+		}
+	}
+	if seen != "" {
+		return seen, true, nil
+	}
+	return "", false, nil
+}
+
+// pkgVersionMatches reports whether an installed version satisfies a pin.
+// Versions compare after normalization; dpkg versions additionally carry a
+// Debian revision ("14.1.0-1build2"), so an apt pin without a revision
+// matches any revision of that upstream version.
+func pkgVersionMatches(kind, installed, pin string) bool {
+	in, pn := normalizeVersion(installed), normalizeVersion(pin)
+	if in == pn {
+		return true
+	}
+	if kind == "apt" && !strings.Contains(pn, "-") && strings.HasPrefix(in, pn+"-") {
+		return true
+	}
+	return false
+}
+
+// normalizeVersion trims display noise from a version string: dpkg epoch
+// prefixes ("1:2.3.4" -> "2.3.4") and a leading "v" before a digit
+// ("v1.2.3" -> "1.2.3").
+func normalizeVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if i := strings.Index(v, ":"); i > 0 && !strings.Contains(v[i+1:], ":") {
+		v = v[i+1:]
+	}
+	if len(v) > 1 && (v[0] == 'v' || v[0] == 'V') && v[1] >= '0' && v[1] <= '9' {
+		v = v[1:]
+	}
+	return v
+}
+
 // ApplyPkg installs the OS-appropriate package or macOS .dmg application.
 func ApplyPkg(ctx context.Context, step *manifest.PkgStep, sctx Context) error {
 	adapter, ok := resolvePkgAdapter(step, sctx.OS)
@@ -132,6 +321,10 @@ func ApplyPkg(ctx context.Context, step *manifest.PkgStep, sctx Context) error {
 	}
 
 	if adapter.kind == "dmg" {
+		if adapter.version != "" {
+			_, err := checkPkgVersionUnsupported(adapter)
+			return err
+		}
 		return installDMG(ctx, adapter, sctx)
 	}
 
@@ -139,6 +332,23 @@ func ApplyPkg(ctx context.Context, step *manifest.PkgStep, sctx Context) error {
 	tool := adapterToolBinary(adapter.kind)
 	if _, err := runner.LookPath(tool); err != nil {
 		return fmt.Errorf("required package manager %q not found in PATH", tool)
+	}
+
+	// Audit finding C-1: never silently replace an existing install of a
+	// different version. Fail loudly and leave the existing install in place.
+	if adapter.version != "" {
+		if !versionCompareSupported(adapter.kind) {
+			_, err := checkPkgVersionUnsupported(adapter)
+			return err
+		}
+		installedVer, installed, err := installedPkgVersion(ctx, runner, sctx.ManifestDir, adapter)
+		if err != nil {
+			return fmt.Errorf("failed to verify installed version of %s package %s before install: %w", adapter.kind, adapter.name, err)
+		}
+		if installed && !pkgVersionMatches(adapter.kind, installedVer, adapter.version) {
+			return fmt.Errorf("refusing to replace existing %s package %s version %s with pinned version %s; uninstall it first or adjust the manifest",
+				adapter.kind, adapter.name, installedVer, adapter.version)
+		}
 	}
 
 	name, args := installCommand(adapter)

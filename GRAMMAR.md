@@ -74,6 +74,8 @@ Static validation rules:
 Every step (except `agent`, which is launch-only) follows the universal rule: **`check -> apply (only if missing) -> verify`**.
 Sequential execution stops immediately on the first failing step with a non-zero exit code.
 
+**Read-only check contract.** `carryon check` is strictly non-mutating: it never executes manifest-provided shell commands (including `run.check:`) and never fetches from the network (no `git fetch`). When a step's status can only be resolved by running or fetching, `carryon check` reports `unknown` instead. Reported statuses are `satisfied`, `missing`, `skipped`, `unknown`, `conflict`, and `failed`.
+
 Common step fields:
 - `name` (required): human-readable step title.
 - `when` (optional): structured boolean condition; if `false`, step is skipped. Under `carryon check`, if `when` references an unanswered prompt, status is reported as `unknown` without prompting.
@@ -111,10 +113,14 @@ Symlinks (default) or copies a file or directory into one or more target directo
 
 Semantics:
 - When `source` is a directory, `carryon` creates **one symlink per immediate child** inside each matching `target.path`. Unrelated user files/skills in `target.path` are preserved, and deleting a target symlink never deletes repo source files.
-- Conflict rules:
+- Conflict rules (symlink mode):
   - Target already symlinks to the exact same resolved source -> `SKIP (satisfied)`.
   - Target does not exist -> create symlink (creating parent directories as needed).
   - Target is an existing file, directory, or symlink pointing elsewhere -> **fail loudly** with the conflicting path; never silently overwrite.
+- Copy-mode safety (`mode: copy`):
+  - Only **missing** files and directories are created. Existing destinations are never truncated or overwritten, even if one appears between check and copy.
+  - Existing destination with content identical to the source -> `SKIP (satisfied)` (compared in fixed-size chunks, so memory use stays bounded for large files).
+  - Existing destination with different content -> **fail loudly** (`refusing to overwrite`), leaving the user's file untouched.
 
 ### 3.3 `pkg`
 
@@ -128,6 +134,8 @@ Allowed adapters by OS (enforced by schema and `carryon validate`):
 Runtime behavior:
 - If a `pkg` step does not define an adapter for the current OS, it is marked `SKIP (not for <os>)`.
 - If the required package manager is missing or installation fails, execution stops loudly.
+- **Version pins** (`version:`) are verified on the `brew`, `apt`, `npm`, `uv`, and `mise` adapters: the package is satisfied only when the installed version matches the pin (with normalization for dpkg epochs and `v` prefixes). A different installed version is reported as a **conflict** with both versions named, and the existing install is left untouched. On apply, carryon **refuses to replace** a differently-versioned install (`refusing to replace`) instead of downgrading or upgrading underneath the user.
+- **Version verification limitations:** the `cask`, `winget`, and `dmg` adapters cannot reliably report an installed version, so a `version:` pin on them **fails loudly** (remove the pin or switch to an adapter with version support). Without a `version:` pin these adapters check existence only (`cask` installs the latest cask version; `dmg` installs the artifact at the pinned URL).
 
 ### 3.4 `run`
 
@@ -139,7 +147,7 @@ Executes a shell command (`sh -c` on macOS/Linux, `powershell -NoProfile -Execut
 | `macos` | string | macOS-only shell command. |
 | `linux` | string | Linux/WSL-only shell command. |
 | `windows` | string | Windows PowerShell command. |
-| `check` | string | Shell command that exits `0` when the step is already satisfied (used before and after apply). |
+| `check` | string | Shell command that exits `0` when the step is already satisfied (used before and after apply). It is **never executed** during `carryon check`: in that read-only audit the step is reported `unknown` instead of running the command. |
 | `message` | string | Human-readable instruction shown before running (especially for login handoffs). |
 | `interactive` | bool | Connects stdin/stdout/stderr directly to the terminal. Under `--answers` (non-interactive mode), an unverified `interactive: true` step fails fast instead of hanging on stdin. |
 
@@ -153,10 +161,13 @@ Clones (and optionally fast-forward updates) a Git / GitHub repository.
 |---|---|---|
 | `repo` | string | GitHub `owner/repo` shorthand (expands to `https://github.com/owner/repo.git`) or full `https://` / `git@` URL. |
 | `path` | string | Destination directory (relative to manifest dir or `~/`). |
-| `ref` | string | Optional branch or tag (`git clone --branch <ref>`). |
-| `update` | bool | Optional. If `true` and already cloned, runs `git pull --ff-only` (fails loudly if dirty/diverged). Default `false` (skip once cloned). |
+| `ref` | string | Optional branch or tag. A fresh clone uses `git clone --branch <ref>`. An existing checkout is verified against `ref` with read-only local git commands: satisfied when the current branch is named `ref`, or when `HEAD` sits at `ref`'s commit (e.g. a tag). |
+| `update` | bool | Optional. If `true` and already cloned, runs `git pull --ff-only` on apply (fails loudly if dirty/diverged). Fetching happens **only on apply** — `carryon check` never fetches and reports `unknown` about update status. Default `false` (skip once cloned). |
 
-Conflict rule: if `path` exists and is a non-empty non-git directory or points to a different `origin` remote, `carryon` fails loudly and never overwrites it.
+Conflict rules:
+- If `path` exists and is a non-empty non-git directory or points to a different `origin` remote, `carryon` fails loudly and never overwrites it.
+- If an existing checkout is on a different branch/tag than `ref`, carryon reports a **conflict** (current vs expected ref) and leaves the checkout untouched — it never switches branches or pulls over the user's checkout. Apply fails loudly with the same error. If `ref` cannot be resolved locally, check reports `unknown`; apply fetches once from `origin`, re-verifies, and still fails loudly rather than guessing.
+- A failing `git fetch` during apply fails loudly with git's error output (never swallowed into a vague "fetch needed").
 
 ### 3.6 `agent`
 

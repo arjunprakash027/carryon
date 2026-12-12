@@ -43,6 +43,12 @@ func CheckRun(ctx context.Context, step *manifest.RunStep, sctx Context) (CheckR
 			Reason: "no check command",
 		}, nil
 	}
+	if sctx.Inspect {
+		return CheckResult{
+			Status: StatusUnknown,
+			Reason: "check command not run during inspection (run carryon apply to verify)",
+		}, nil
+	}
 	_, _, err := sctx.runner().RunShell(ctx, sctx.ManifestDir, step.Check)
 	if err == nil {
 		return CheckResult{Status: StatusSatisfied}, nil

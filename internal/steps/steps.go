@@ -95,9 +95,12 @@ type Context struct {
 	Runner         CommandRunner
 	HTTPClient     *http.Client
 	NonInteractive bool
-	Stdin          io.Reader
-	Stdout         io.Writer
-	Stderr         io.Writer
+	// Inspect marks a check-only run (carryon check): steps must not execute
+	// manifest-provided shell commands or fetch from the network.
+	Inspect bool
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
 }
 
 func (c Context) runner() CommandRunner {

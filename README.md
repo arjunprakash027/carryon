@@ -57,8 +57,16 @@ Existing tools solve pieces of this problem well, but none combine a **drop-in p
 Prebuilt binary (macOS / Linux):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/arjunprakash027/carryon/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/arjunprakash027/carryon/main/install.sh | bash
 ```
+
+Prebuilt binary (Windows, PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/arjunprakash027/carryon/main/install.ps1 | iex
+```
+
+Both installers verify the download against `checksums.txt` and support `CARRYON_REPO`, `CARRYON_VERSION`, and `CARRYON_INSTALL_DIR` overrides.
 
 Or build from source (Go 1.27+):
 
@@ -79,9 +87,16 @@ carryon version
 - `carryon [path]` — detect state, run any unanswered prompts, and apply missing steps (`check -> apply -> verify`).
 - `carryon --reconfigure [path]` — re-prompt and overwrite choices saved in `.carryon.state`.
 - `carryon --answers answers.json [path]` — non-interactive run for CI or agents; fails fast if an unverified `interactive: true` step is reached.
-- `carryon check [--json] [path]` — read-only audit of what is satisfied, missing, skipped, or unknown.
+- `carryon check [--json] [path]` — read-only audit of every step (`satisfied`, `missing`, `skipped`, `conflict`, `failed`, or `unknown`). It never executes manifest-provided shell commands and never fetches over the network: a step whose status can only be resolved by running its `check:` command or fetching its Git repo is reported `unknown` instead. Run `carryon` to apply.
 - `carryon validate [path]` — statically validate YAML fields, OS/adapter rules, structured `when:` conditions, prompt defaults, and `agent:` configs without running commands.
 - `carryon schema` — print the JSON Schema for `carryon.yml`.
+
+### Safe by default
+
+- **Read-only checks:** `carryon check` runs no manifest shell commands and performs no network fetches; anything it cannot verify without side effects is reported `unknown`.
+- **Version pins are enforced, not assumed:** a `pkg` `version:` pin is only satisfied on an exact match (brew/apt/npm/uv/mise). A different installed version is reported as a conflict and carryon refuses to replace it; pins on adapters that cannot report versions (cask, winget, dmg) fail loudly.
+- **Git refs are conflicts, not surprises:** an existing checkout on the wrong branch/tag is reported as a conflict and left untouched — carryon never switches branches or pulls over it.
+- **Copy mode never overwrites:** `link` with `mode: copy` only creates missing files; an existing destination is reused when its content matches and fails loudly ("refusing to overwrite") when it differs.
 
 ## Structured `when:` and `agent:` Primitive
 

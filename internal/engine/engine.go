@@ -138,6 +138,7 @@ func Check(ctx context.Context, m *manifest.Manifest, manifestDir string, opts O
 		AppDirs:        opts.AppDirs,
 		Runner:         opts.Runner,
 		NonInteractive: true,
+		Inspect:        true,
 		Stdin:          opts.Stdin,
 		Stdout:         opts.Stdout,
 		Stderr:         opts.Stderr,

@@ -23,12 +23,23 @@ builds:
       - arm64
 
 archives:
-  - id: default
+  - id: unix
     formats:
       - tar.gz
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - GRAMMAR.md
+    goos:
+      - darwin
+      - linux
+  - id: windows
+    formats:
+      - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - GRAMMAR.md
+    goos:
+      - windows
 
 checksum:
   name_template: "checksums.txt"

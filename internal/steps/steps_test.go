@@ -215,30 +215,51 @@ func TestPkgAdaptersAndFailureModes(t *testing.T) {
 		t.Fatal("expected error when brew is missing in PATH")
 	}
 
-	// Verify all adapters issue expected install commands
+	// Verify all adapters issue expected install commands. Pinned adapters
+	// first read the installed version (audit finding C-1) before installing.
 	cases := []struct {
-		name     string
-		os       string
-		pkg      *manifest.PkgStep
-		tool     string
-		wantCall string
+		name      string
+		os        string
+		pkg       *manifest.PkgStep
+		tool      string
+		wantCalls []string
 	}{
-		{"brew", "darwin", &manifest.PkgStep{MacOS: &manifest.MacOSPkg{Brew: "node", Version: "22"}}, "brew", "brew install node@22"},
-		{"cask", "darwin", &manifest.PkgStep{MacOS: &manifest.MacOSPkg{Cask: "herdr-app"}}, "brew", "brew install --cask herdr-app"},
-		{"apt", "linux", &manifest.PkgStep{Linux: &manifest.LinuxPkg{Apt: "jq", Version: "1.7"}}, "apt-get", "apt-get install -y jq=1.7"},
-		{"npm", "linux", &manifest.PkgStep{Linux: &manifest.LinuxPkg{NPM: "@anthropic-ai/claude-code", Version: "1.0.0"}}, "npm", "npm install -g @anthropic-ai/claude-code@1.0.0"},
-		{"uv", "linux", &manifest.PkgStep{Linux: &manifest.LinuxPkg{UV: "ruff", Version: "0.9.0"}}, "uv", "uv tool install ruff==0.9.0"},
-		{"mise", "linux", &manifest.PkgStep{Linux: &manifest.LinuxPkg{Mise: "python", Version: "3.12"}}, "mise", "mise use -g python@3.12"},
+		{"brew", "darwin", &manifest.PkgStep{MacOS: &manifest.MacOSPkg{Brew: "node", Version: "22"}}, "brew",
+			[]string{"brew list --formula --versions", "brew install node@22"}},
+		{"cask", "darwin", &manifest.PkgStep{MacOS: &manifest.MacOSPkg{Cask: "herdr-app"}}, "brew",
+			[]string{"brew install --cask herdr-app"}},
+		{"apt", "linux", &manifest.PkgStep{Linux: &manifest.LinuxPkg{Apt: "jq", Version: "1.7"}}, "apt-get",
+			[]string{"dpkg-query -W -f=${Version} jq", "apt-get install -y jq=1.7"}},
+		{"npm", "linux", &manifest.PkgStep{Linux: &manifest.LinuxPkg{NPM: "@anthropic-ai/claude-code", Version: "1.0.0"}}, "npm",
+			[]string{"npm ls -g --depth=0 --json", "npm install -g @anthropic-ai/claude-code@1.0.0"}},
+		{"uv", "linux", &manifest.PkgStep{Linux: &manifest.LinuxPkg{UV: "ruff", Version: "0.9.0"}}, "uv",
+			[]string{"uv tool list", "uv tool install ruff==0.9.0"}},
+		{"mise", "linux", &manifest.PkgStep{Linux: &manifest.LinuxPkg{Mise: "python", Version: "3.12"}}, "mise",
+			[]string{"mise ls python", "mise use -g python@3.12"}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fr := &fakeRunner{lookPaths: map[string]bool{tc.tool: true}}
+			fr := &fakeRunner{
+				lookPaths: map[string]bool{tc.tool: true},
+				runFunc: func(name string, args ...string) (string, string, error) {
+					// Nothing is installed; npm must emit valid JSON like the real tool.
+					if name == "npm" && len(args) > 0 && args[0] == "ls" {
+						return `{"dependencies": {}}`, "", nil
+					}
+					return "", "", nil
+				},
+			}
 			if err := ApplyPkg(ctx, tc.pkg, Context{OS: tc.os, Runner: fr}); err != nil {
 				t.Fatalf("ApplyPkg: %v", err)
 			}
-			if len(fr.calls) != 1 || fr.calls[0] != tc.wantCall {
-				t.Fatalf("got calls %v, want [%s]", fr.calls, tc.wantCall)
+			if len(fr.calls) != len(tc.wantCalls) {
+				t.Fatalf("got calls %v, want %v", fr.calls, tc.wantCalls)
+			}
+			for i, want := range tc.wantCalls {
+				if fr.calls[i] != want {
+					t.Fatalf("got calls %v, want %v", fr.calls, tc.wantCalls)
+				}
 			}
 		})
 	}
@@ -321,6 +342,9 @@ func TestGitCloneIdempotentAndConflict(t *testing.T) {
 }
 
 func TestPkgWindowsWingetAdapter(t *testing.T) {
+	// winget list output is a table that cannot be parsed reliably, so a
+	// version pin on winget fails clearly instead of being silently ignored
+	// (audit finding C-1); the unpinned existence check still works.
 	fr := &fakeRunner{
 		lookPaths: map[string]bool{"winget": true},
 		runFunc: func(name string, args ...string) (string, string, error) {
@@ -330,18 +354,16 @@ func TestPkgWindowsWingetAdapter(t *testing.T) {
 			return "", "", nil
 		},
 	}
-	step := &manifest.PkgStep{
-		Windows: &manifest.WindowsPkg{Winget: "Git.Git", Version: "2.47.0"},
-	}
+	unpinned := &manifest.PkgStep{Windows: &manifest.WindowsPkg{Winget: "Git.Git"}}
 	sctx := Context{OS: "windows", ManifestDir: t.TempDir(), Runner: fr}
-	res, err := CheckPkg(context.Background(), step, sctx)
+	res, err := CheckPkg(context.Background(), unpinned, sctx)
 	if err != nil || res.Status != StatusMissing {
 		t.Fatalf("expected missing, got %+v err=%v", res, err)
 	}
-	if err := ApplyPkg(context.Background(), step, sctx); err != nil {
+	if err := ApplyPkg(context.Background(), unpinned, sctx); err != nil {
 		t.Fatalf("ApplyPkg: %v", err)
 	}
-	want := "winget install --exact --id Git.Git --accept-package-agreements --accept-source-agreements --version 2.47.0"
+	want := "winget install --exact --id Git.Git --accept-package-agreements --accept-source-agreements"
 	found := false
 	for _, c := range fr.calls {
 		if c == want {
@@ -350,6 +372,22 @@ func TestPkgWindowsWingetAdapter(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected call %q, got %v", want, fr.calls)
+	}
+
+	// A winget version pin is refused in both check and apply.
+	pinned := &manifest.PkgStep{Windows: &manifest.WindowsPkg{Winget: "Git.Git", Version: "2.47.0"}}
+	fr2 := &fakeRunner{lookPaths: map[string]bool{"winget": true}}
+	sctx2 := Context{OS: "windows", ManifestDir: t.TempDir(), Runner: fr2}
+	if _, err := CheckPkg(context.Background(), pinned, sctx2); err == nil {
+		t.Fatal("expected a clear error for a winget version pin")
+	}
+	if err := ApplyPkg(context.Background(), pinned, sctx2); err == nil {
+		t.Fatal("expected ApplyPkg to refuse a winget version pin")
+	}
+	for _, c := range fr2.calls {
+		if strings.Contains(c, "install") {
+			t.Fatalf("refused winget pin must not install anything, got call %q", c)
+		}
 	}
 }
 

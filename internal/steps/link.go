@@ -267,16 +267,46 @@ func checkCopyPair(pair linkPair) (Status, error) {
 	return StatusSatisfied, nil
 }
 
+// filesEqual compares two files in fixed-size chunks so memory use stays
+// bounded regardless of file size.
 func filesEqual(a, b string) (bool, error) {
-	ba, err := os.ReadFile(a)
+	const chunkSize = 64 * 1024
+	fa, err := os.Open(a)
 	if err != nil {
 		return false, err
 	}
-	bb, err := os.ReadFile(b)
+	defer fa.Close()
+	fb, err := os.Open(b)
 	if err != nil {
 		return false, err
 	}
-	return bytes.Equal(ba, bb), nil
+	defer fb.Close()
+
+	ab := make([]byte, chunkSize)
+	bb := make([]byte, chunkSize)
+	for {
+		na, errA := io.ReadFull(fa, ab)
+		nb, errB := io.ReadFull(fb, bb)
+		if na > nb || (na == nb && !bytes.Equal(ab[:na], bb[:nb])) {
+			return false, nil
+		}
+		if errA != nil {
+			if errA == io.EOF || errA == io.ErrUnexpectedEOF {
+				if errB == io.EOF || errB == io.ErrUnexpectedEOF {
+					// Both exhausted; equal only if same bytes read.
+					return na == nb, nil
+				}
+				if errB == nil {
+					return false, nil // a ends before b: lengths differ
+				}
+				return false, errB
+			}
+			return false, errA
+		}
+		if errB != nil {
+			return false, errB
+		}
+	}
 }
 
 func copyPath(src, dst string) error {
@@ -317,8 +347,22 @@ func copyFile(src, dst string, perm os.FileMode) error {
 	}
 	defer in.Close()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	// O_EXCL guarantees we only ever write a file we created ourselves: an
+	// existing destination (including one that appeared between check and
+	// copy) is never truncated or overwritten.
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
+		if os.IsExist(err) {
+			in.Close()
+			same, cerr := filesEqual(src, dst)
+			if cerr != nil {
+				return cerr
+			}
+			if !same {
+				return fmt.Errorf("refusing to overwrite %s: content differs from %s", dst, src)
+			}
+			return nil // destination already matches the source
+		}
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
